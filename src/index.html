@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Notch-Win</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="handle" aria-label="Notch-Win" data-i18n-title="handleTip" title="Drag up/down to reposition • Hover to open"></div>
+
+  <div id="shell" hidden>
+    <aside id="dock" aria-label="Notch-Win dock">
+      <button id="btn-music" class="dock-btn" data-i18n-title="btnMusic" title="Search & play music">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 18V5l12-2v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="6" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
+          <circle cx="18" cy="16" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
+        </svg>
+        <span class="dot" aria-hidden="true"></span>
+      </button>
+
+      <button id="btn-tabs" class="dock-btn" data-i18n-title="btnTabs" title="Hover to switch open apps">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="4" y="4" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M8 20h10a2 2 0 0 0 2-2V8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </button>
+
+      <button id="btn-settings" class="dock-btn" data-i18n-title="btnSettings" title="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.17.07.35.1.54.1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.26.39-1.51 1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </aside>
+
+    <!-- Flyout 1: Music search & player -->
+    <div id="slot-music" class="flyout-slot" hidden>
+      <section class="flyout music-panel">
+        <form id="search-form">
+          <input id="q" data-i18n-placeholder="searchPlaceholder" placeholder="Search songs…" autocomplete="off">
+          <button type="submit" data-i18n="searchBtn">Search</button>
+        </form>
+        <div class="subtabs">
+          <button data-view="results" data-i18n="tabResults">Results</button>
+          <button data-view="queue" data-i18n="tabQueue">Queue</button>
+          <button data-view="favs" data-i18n="tabFavs">Favorites</button>
+          <button data-view="playlists" data-i18n="tabPlaylists">Playlists</button>
+        </div>
+        <div id="status" class="muted"></div>
+        <ul id="list" class="list"></ul>
+
+        <div id="sys-media" hidden>
+          <div class="sys-meta">
+            <span id="sys-app" class="badge"></span>
+            <span id="sys-title"></span>
+          </div>
+          <div class="sys-btns">
+            <button id="sys-prev" data-i18n-title="sysPrev" title="Previous (external app)">⏮</button>
+            <button id="sys-play" data-i18n-title="sysPlay" title="Play / Pause (external app)">▶</button>
+            <button id="sys-next" data-i18n-title="sysNext" title="Next (external app)">⏭</button>
+          </div>
+        </div>
+
+        <div id="player">
+          <div class="now">
+            <img id="cover" alt="">
+            <div class="meta">
+              <div id="np-title">Not playing</div>
+              <div id="np-artist" class="muted"></div>
+            </div>
+            <button id="fav-btn" data-i18n-title="fav" title="Favorite">♡</button>
+          </div>
+          <div class="seek-row">
+            <input id="seek" class="glass-range" type="range" min="0" max="1000" value="0" aria-label="Progress">
+            <div class="time-row">
+              <span id="np-cur">0:00</span>
+              <span id="np-dur">0:00</span>
+            </div>
+          </div>
+          <div class="controls">
+            <button id="prev" data-i18n-title="prev" title="Previous">⏮</button>
+            <button id="play" data-i18n-title="playPause" title="Play / Pause">▶</button>
+            <button id="next" data-i18n-title="next" title="Next">⏭</button>
+            <input id="vol" type="range" min="0" max="1" step="0.01" aria-label="Volume">
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Flyout 1b: Hover mini-player when music is playing -->
+    <div id="slot-mini" class="flyout-slot" hidden>
+      <section class="flyout mini-player" aria-label="Now playing">
+        <div id="mini-art" class="mini-art" data-i18n-title="btnMusic" title="Open music player">
+          <img id="mini-cover" alt="">
+          <svg id="mini-fallback" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 18V5l12-2v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="6" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
+            <circle cx="18" cy="16" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
+          </svg>
+        </div>
+        <div class="mini-seek-wrap">
+          <input id="mini-seek" class="glass-range" type="range" min="0" max="1000" value="0" aria-label="Progress">
+          <div class="mini-times">
+            <span id="mini-cur">0:00</span>
+            <span id="mini-dur">0:00</span>
+          </div>
+        </div>
+        <div class="mini-controls">
+          <button id="mini-prev" class="mini-btn" data-i18n-title="prev" title="Previous">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" fill="currentColor"/></svg>
+          </button>
+          <button id="mini-play" class="mini-btn primary" data-i18n-title="playPause" title="Play / Pause">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zm6.5 0H17v14h-3.5z" fill="currentColor"/></svg>
+          </button>
+          <button id="mini-next" class="mini-btn" data-i18n-title="next" title="Next">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" fill="currentColor"/></svg>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Flyout 2: Open windows vertical icon strip (max 3 visible, wheel to scroll) -->
+    <div id="slot-tabs" class="flyout-slot slot-tabs" hidden>
+      <section class="flyout tabs-strip" aria-label="Open apps">
+        <ul id="tab-icons" class="icon-rail"></ul>
+        <div id="tabs-more" class="scroll-hint" hidden data-i18n-title="scrollMore" title="Scroll wheel to see more">•••</div>
+      </section>
+    </div>
+
+    <!-- Flyout 3: Settings -->
+    <div id="slot-settings" class="flyout-slot" hidden>
+      <section class="flyout settings-panel">
+        <h3 data-i18n="settingsTitle">Settings</h3>
+        <label class="row"><input type="checkbox" id="set-autostart"> <span data-i18n="autostart">Start with Windows</span></label>
+        <label class="row"><span data-i18n="language">Language</span>
+          <select id="set-lang">
+            <option value="en">English</option>
+            <option value="vi">Tiếng Việt</option>
+          </select>
+        </label>
+        <label class="row"><span data-i18n="edge">Screen edge</span>
+          <select id="set-edge">
+            <option value="left" data-i18n="edgeLeft">Left</option>
+            <option value="right" data-i18n="edgeRight">Right</option>
+          </select>
+        </label>
+        <label class="row"><span data-i18n="theme">Theme</span>
+          <select id="set-theme">
+            <option value="system" data-i18n="themeSystem">System</option>
+            <option value="dark" data-i18n="themeDark">Dark</option>
+            <option value="light" data-i18n="themeLight">Light</option>
+          </select>
+        </label>
+        <fieldset>
+          <legend data-i18n="sourcesLegend">Music sources (ad-free)</legend>
+          <label class="row"><input type="checkbox" data-src="youtube"> <span data-i18n="srcYoutube">YouTube (via yt-dlp)</span></label>
+          <div id="yt-hint" class="hint muted"></div>
+          <label class="row"><input type="checkbox" data-src="local"> <span data-i18n="srcLocal">Local music files</span></label>
+          <label class="row"><input type="checkbox" data-src="audius"> <span>Audius</span></label>
+          <label class="row"><input type="checkbox" data-src="archive"> <span>Internet Archive</span></label>
+        </fieldset>
+        <button id="quit" data-i18n="quit">Quit Notch-Win</button>
+      </section>
+    </div>
+  </div>
+
+  <audio id="audio"></audio>
+  <script src="music.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

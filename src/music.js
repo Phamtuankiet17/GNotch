@@ -1,0 +1,94 @@
+// Music sources. All built-in sources are ad-free; YouTube is optional (off by default) via yt-dlp.
+const APP_NAME = 'NotchWin';
+let audiusHost = null;
+
+async function getJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+async function audiusBase() {
+  if (!audiusHost) {
+    const { data } = await getJson('https://api.audius.co');
+    audiusHost = data[Math.floor(Math.random() * data.length)];
+  }
+  return audiusHost;
+}
+
+const Sources = {
+  local: {
+    label: 'Local', ads: false,
+    async search(q) {
+      const list = await window.__TAURI__.core.invoke('search_local', { query: q });
+      return list.map(t => ({ id: 'local:' + t.path, source: 'local', title: t.name, artist: 'Local', cover: '', path: t.path }));
+    },
+    async url(t) { return window.__TAURI__.core.convertFileSrc(t.path); },
+  },
+  youtube: {
+    label: 'YouTube', ads: false,
+    async search(q) {
+      const list = await window.__TAURI__.core.invoke('yt_search', { query: q });
+      return list.map(t => ({
+        id: 'yt:' + t.id, source: 'youtube', title: t.title, artist: t.artist, cover: t.cover, ytid: t.id,
+      }));
+    },
+    async url(t) { return window.__TAURI__.core.invoke('yt_stream', { id: t.ytid }); },
+  },
+  audius: {
+    label: 'Audius', ads: false,
+    async search(q) {
+      const b = await audiusBase();
+      const { data } = await getJson(`${b}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=${APP_NAME}`);
+      return (data || []).slice(0, 15).map(t => ({
+        id: 'audius:' + t.id, source: 'audius', title: t.title, artist: t.user?.name || '',
+        cover: t.artwork?.['150x150'] || '', aid: t.id,
+      }));
+    },
+    async url(t) { return `${await audiusBase()}/v1/tracks/${t.aid}/stream?app_name=${APP_NAME}`; },
+  },
+  archive: {
+    label: 'Archive', ads: false,
+    async search(q) {
+      const query = encodeURIComponent(`(${q}) AND mediatype:audio`);
+      const j = await getJson(`https://archive.org/advancedsearch.php?q=${query}&fl[]=identifier&fl[]=title&fl[]=creator&rows=10&output=json`);
+      return j.response.docs.map(d => ({
+        id: 'archive:' + d.identifier, source: 'archive',
+        title: [].concat(d.title || d.identifier)[0], artist: [].concat(d.creator || '')[0],
+        cover: `https://archive.org/services/img/${d.identifier}`, ident: d.identifier,
+      }));
+    },
+    async url(t) {
+      const j = await getJson(`https://archive.org/metadata/${t.ident}`);
+      const f = j.files.find(f => /\.mp3$/i.test(f.name)) || j.files.find(f => /\.(ogg|m4a|flac)$/i.test(f.name));
+      if (!f) throw new Error('No audio file found');
+      return `https://archive.org/download/${t.ident}/${f.name.split('/').map(encodeURIComponent).join('/')}`;
+    },
+  },
+};
+const ORDER = ['local', 'youtube', 'audius', 'archive'];
+
+async function searchAll(q, enabled) {
+  const names = ORDER.filter(s => enabled[s] && Sources[s].ads === false);
+  const res = await Promise.allSettled(names.map(s => Sources[s].search(q)));
+  const errors = [];
+  const items = [];
+  res.forEach((r, i) => {
+    if (r.status === 'fulfilled') items.push(...r.value);
+    else errors.push(`${Sources[names[i]].label}: ${r.reason}`);
+  });
+  return { items, errors };
+}
+
+// Same song from another source, used when the current source fails to play.
+async function findAlternative(track, enabled) {
+  for (const s of ORDER) {
+    if (s === track.source || !enabled[s]) continue;
+    try {
+      const hit = (await Sources[s].search(`${track.title} ${track.artist}`.trim()))[0]
+        || (await Sources[s].search(track.title))[0];
+      if (hit) return hit;
+    } catch { /* try next source */ }
+  }
+  return null;
+}

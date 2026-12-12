@@ -1,0 +1,244 @@
+// Win32 helpers: list/activate top-level windows with icons, detect fullscreen apps.
+use base64::Engine;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, TRUE, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Shell::ExtractIconExW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Serialize)]
+pub struct WinInfo {
+    hwnd: isize,
+    title: String,
+    exe: String,
+    icon: Option<String>,
+}
+
+fn icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn exe_path_and_name(pid: u32) -> (String, String) {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return (String::new(), String::new());
+        };
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return (String::new(), String::new());
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let name = std::path::Path::new(&path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (path, name)
+    }
+}
+
+unsafe fn draw_icon_bgra(hicon: HICON, size: i32, flags: DI_FLAGS) -> Option<Vec<u8>> {
+    let hdc = CreateCompatibleDC(None);
+    if hdc.is_invalid() {
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let Ok(hbmp) = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let _ = DeleteDC(hdc);
+        return None;
+    };
+    let len = (size * size * 4) as usize;
+    std::ptr::write_bytes(bits as *mut u8, 0, len);
+    let old = SelectObject(hdc, HGDIOBJ(hbmp.0));
+    let ok = DrawIconEx(hdc, 0, 0, hicon, size, size, 0, None, flags).is_ok();
+    let mut out = vec![0u8; len];
+    if ok {
+        std::ptr::copy_nonoverlapping(bits as *const u8, out.as_mut_ptr(), len);
+    }
+    SelectObject(hdc, old);
+    let _ = DeleteObject(HGDIOBJ(hbmp.0));
+    let _ = DeleteDC(hdc);
+    ok.then_some(out)
+}
+
+unsafe fn hicon_to_data_url(hicon: HICON) -> Option<String> {
+    const SZ: i32 = 32;
+    let mut bgra = draw_icon_bgra(hicon, SZ, DI_NORMAL)?;
+    let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+    if !has_alpha {
+        // Legacy icon without an alpha channel: derive alpha from the monochrome mask.
+        if let Some(mask) = draw_icon_bgra(hicon, SZ, DI_MASK) {
+            for (px, m) in bgra.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                px[3] = if m[0] == 0 { 255 } else { 0 };
+            }
+        }
+    }
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2); // BGRA -> RGBA
+    }
+    let mut png_bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_bytes, SZ as u32, SZ as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().ok()?;
+        w.write_image_data(&bgra).ok()?;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+    Some(format!("data:image/png;base64,{b64}"))
+}
+
+unsafe fn window_icon(hwnd: HWND, exe_path: &str) -> Option<String> {
+    let key = format!("{}:{exe_path}", hwnd.0 as isize);
+    if let Ok(c) = icon_cache().lock() {
+        if let Some(hit) = c.get(&key) {
+            return hit.clone();
+        }
+    }
+
+    let mut owned = false;
+    let mut hicon = HICON::default();
+
+    for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
+        let mut res: usize = 0;
+        let ok = SendMessageTimeoutW(
+            hwnd,
+            WM_GETICON,
+            WPARAM(kind as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            40,
+            Some(&mut res),
+        );
+        if ok.0 != 0 && res != 0 {
+            hicon = HICON(res as *mut c_void);
+            break;
+        }
+    }
+    if hicon.is_invalid() {
+        let cls = GetClassLongPtrW(hwnd, GCLP_HICON);
+        if cls != 0 {
+            hicon = HICON(cls as *mut c_void);
+        }
+    }
+    if hicon.is_invalid() && !exe_path.is_empty() {
+        let wide: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut large = HICON::default();
+        if ExtractIconExW(PCWSTR(wide.as_ptr()), 0, Some(&mut large), None, 1) > 0
+            && !large.is_invalid()
+        {
+            hicon = large;
+            owned = true;
+        }
+    }
+
+    let url = if !hicon.is_invalid() {
+        hicon_to_data_url(hicon)
+    } else {
+        None
+    };
+    if owned {
+        let _ = DestroyIcon(hicon);
+    }
+
+    if let Ok(mut c) = icon_cache().lock() {
+        if c.len() > 64 {
+            c.clear();
+        }
+        c.insert(key, url.clone());
+    }
+    url
+}
+
+unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+    let out = &mut *(lp.0 as *mut Vec<WinInfo>);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return TRUE;
+    }
+    if GetWindow(hwnd, GW_OWNER).map(|h| !h.is_invalid()).unwrap_or(false) {
+        return TRUE;
+    }
+    if (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOOLWINDOW.0 != 0 {
+        return TRUE;
+    }
+    let mut cloaked: u32 = 0;
+    let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+    if cloaked != 0 {
+        return TRUE;
+    }
+    let mut buf = [0u16; 512];
+    let n = GetWindowTextW(hwnd, &mut buf);
+    if n <= 0 {
+        return TRUE;
+    }
+    let title = String::from_utf16_lossy(&buf[..n as usize]);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == std::process::id() || title == "Program Manager" {
+        return TRUE;
+    }
+    let (exe_path, exe) = exe_path_and_name(pid);
+    let icon = window_icon(hwnd, &exe_path);
+    out.push(WinInfo { hwnd: hwnd.0 as isize, title, exe, icon });
+    TRUE
+}
+
+pub fn list_windows() -> Vec<WinInfo> {
+    let mut out: Vec<WinInfo> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+pub fn activate(hwnd: isize) {
+    let h = HWND(hwnd as *mut c_void);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Re-assert topmost Z-order without stealing keyboard focus from the active app.
+pub fn keep_on_top(hwnd: isize) {
+    let h = HWND(hwnd as *mut c_void);
+    unsafe {
+        let _ = SetWindowPos(
+            h,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
