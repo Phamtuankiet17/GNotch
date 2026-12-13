@@ -63,7 +63,10 @@ const Sources = {
         cover: t.artwork?.['150x150'] || '', aid: t.id,
       }));
     },
-    async url(t) { return `${await audiusBase()}/v1/tracks/${t.aid}/stream?app_name=${APP_NAME}`; },
+    async url(t) {
+      const raw = `${await audiusBase()}/v1/tracks/${t.aid}/stream?app_name=${APP_NAME}`;
+      return window.__TAURI__.core.invoke('proxy_audio_url', { url: raw });
+    },
   },
   archive: {
     label: 'Archive', ads: false,
@@ -80,7 +83,8 @@ const Sources = {
       const j = await getJson(`https://archive.org/metadata/${t.ident}`);
       const f = j.files.find(f => /\.mp3$/i.test(f.name)) || j.files.find(f => /\.(ogg|m4a|flac)$/i.test(f.name));
       if (!f) throw new Error('No audio file found');
-      return `https://archive.org/download/${t.ident}/${f.name.split('/').map(encodeURIComponent).join('/')}`;
+      const raw = `https://archive.org/download/${t.ident}/${f.name.split('/').map(encodeURIComponent).join('/')}`;
+      return window.__TAURI__.core.invoke('proxy_audio_url', { url: raw });
     },
   },
 };

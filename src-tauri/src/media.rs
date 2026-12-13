@@ -535,7 +535,7 @@ fn yt_fast_stream(id: &str) -> Result<String, String> {
         return Err("No adaptiveFormats".into());
     };
 
-    // Prefer AAC in MP4 (mp4a / itag 140) or Opus in WebM; avoid unsupported AC-3/EC-3 codecs.
+    // Prefer Opus (itag 251, ~146-160 kbps) for cleaner highs/bass, fallback to AAC MP4 (itag 140).
     let best = formats
         .iter()
         .filter_map(|f| {
@@ -544,9 +544,9 @@ fn yt_fast_stream(id: &str) -> Result<String, String> {
             if !mime.starts_with("audio/") || !url.starts_with("https://") {
                 return None;
             }
-            let pref = if mime.contains("mp4a") {
+            let pref = if mime.contains("opus") {
                 2u8
-            } else if mime.contains("opus") {
+            } else if mime.contains("mp4a") {
                 1u8
             } else {
                 return None;
@@ -573,7 +573,7 @@ pub fn yt_stream(id: &str, data_dir: Option<&Path>, force_ytdlp: bool) -> Result
     let out = Command::new(bin)
         .args([
             "-f",
-            "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+            "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
             "-g",
             "--no-warnings",
             "--no-playlist",

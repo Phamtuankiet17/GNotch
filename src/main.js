@@ -753,6 +753,7 @@ async function playAt(i, retried = false) {
     audio.src = url;
     audio.defaultPlaybackRate = settings.rate;
     audio.playbackRate = settings.rate;
+    AudioFX.ensure(audio);
     loadingTrack = false;
     await audio.play();
     if (seq !== playSeq) return;
@@ -793,7 +794,12 @@ function prev() { if (audio.currentTime > 3) audio.currentTime = 0; else if (qi 
 function togglePlay() {
   if (loadingTrack) return;
   if (!audio.getAttribute('src') && current()) return playAt(qi);
-  audio.paused ? audio.play() : audio.pause();
+  if (audio.paused) {
+    AudioFX.ensure(audio);
+    audio.play();
+  } else {
+    audio.pause();
+  }
 }
 
 const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>';
@@ -863,11 +869,87 @@ $('#mini-next').onclick = () => { cancelCollapse(); next(); };
 $('#mini-prev').onclick = () => { cancelCollapse(); prev(); };
 $('#mini-art').onclick = () => setMode('music');
 $('#fav-btn').onclick = () => current() && toggleFav(current());
-audio.onplay = () => { applyRate(settings.rate, false); syncPlayIcons(); };
+audio.onplay = () => { applyRate(settings.rate, false);
+
+/* ---------- sound enhancement (TikTok mastering, 3D Reverb, Bass, Vocal, Off) ---------- */
+const FX_LABELS = {
+  tiktok: 'TikTok ✨',
+  reverb: '3D Reverb',
+  bass: 'Bass',
+  vocal: 'Vocal',
+  off: 'Off',
+};
+
+function applyFx(mode, save = true) {
+  const m = AudioFX.ORDER.includes(mode) ? mode : 'tiktok';
+  settings.fx = m;
+  AudioFX.apply(m);
+  const btn = $('#fx-btn');
+  btn.textContent = FX_LABELS[m];
+  btn.classList.toggle('fast', m !== 'off');
+  $('#set-fx').value = m;
+  if (save) saveSettings();
+}
+
+$('#fx-btn').onclick = () => {
+  cancelCollapse();
+  AudioFX.ensure(audio);
+  const idx = AudioFX.ORDER.indexOf(settings.fx);
+  applyFx(AudioFX.ORDER[(idx + 1) % AudioFX.ORDER.length]);
+};
+$('#fx-btn').oncontextmenu = e => {
+  e.preventDefault();
+  cancelCollapse();
+  AudioFX.ensure(audio);
+  applyFx(settings.fx === 'off' ? 'tiktok' : 'off');
+};
+$('#set-fx').onchange = e => {
+  AudioFX.ensure(audio);
+  applyFx(e.target.value);
+};
+applyFx(settings.fx, false); syncPlayIcons(); };
 audio.onpause = syncPlayIcons;
 audio.onended = next;
 audio.ontimeupdate = syncProgress;
-audio.onloadedmetadata = () => { applyRate(settings.rate, false); syncProgress(); };
+audio.onloadedmetadata = () => { applyRate(settings.rate, false);
+
+/* ---------- sound enhancement (TikTok mastering, 3D Reverb, Bass, Vocal, Off) ---------- */
+const FX_LABELS = {
+  tiktok: 'TikTok ✨',
+  reverb: '3D Reverb',
+  bass: 'Bass',
+  vocal: 'Vocal',
+  off: 'Off',
+};
+
+function applyFx(mode, save = true) {
+  const m = AudioFX.ORDER.includes(mode) ? mode : 'tiktok';
+  settings.fx = m;
+  AudioFX.apply(m);
+  const btn = $('#fx-btn');
+  btn.textContent = FX_LABELS[m];
+  btn.classList.toggle('fast', m !== 'off');
+  $('#set-fx').value = m;
+  if (save) saveSettings();
+}
+
+$('#fx-btn').onclick = () => {
+  cancelCollapse();
+  AudioFX.ensure(audio);
+  const idx = AudioFX.ORDER.indexOf(settings.fx);
+  applyFx(AudioFX.ORDER[(idx + 1) % AudioFX.ORDER.length]);
+};
+$('#fx-btn').oncontextmenu = e => {
+  e.preventDefault();
+  cancelCollapse();
+  AudioFX.ensure(audio);
+  applyFx(settings.fx === 'off' ? 'tiktok' : 'off');
+};
+$('#set-fx').onchange = e => {
+  AudioFX.ensure(audio);
+  applyFx(e.target.value);
+};
+applyFx(settings.fx, false); syncProgress(); };
 audio.ondurationchange = syncProgress;
 
 /* ---------- playback speed (0.5x – 2x) ---------- */
@@ -878,6 +960,7 @@ function applyRate(r, save = true) {
   settings.rate = rate;
   audio.defaultPlaybackRate = rate;
   audio.playbackRate = rate;
+  AudioFX.setForRate(rate);
   const label = `${rate}x`;
   for (const b of [$('#rate-btn'), $('#mini-rate')]) {
     b.textContent = label;

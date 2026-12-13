@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod media;
+mod proxy;
 mod win;
 
 use serde::Serialize;
@@ -167,9 +168,18 @@ async fn yt_search(app: AppHandle, query: String) -> Result<Vec<media::YtTrack>,
 async fn yt_stream(app: AppHandle, id: String, force_ytdlp: Option<bool>) -> Result<String, String> {
     let dir = app.path().app_data_dir().ok();
     let force = force_ytdlp.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || media::yt_stream(&id, dir.as_deref(), force))
+    let url = tauri::async_runtime::spawn_blocking(move || media::yt_stream(&id, dir.as_deref(), force))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    Ok(proxy::register(url))
+}
+
+#[tauri::command]
+fn proxy_audio_url(url: String) -> Result<String, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Invalid audio URL".into());
+    }
+    Ok(proxy::register(url))
 }
 
 #[tauri::command]
@@ -212,11 +222,13 @@ fn main() {
             yt_available,
             yt_search,
             yt_stream,
+            proxy_audio_url,
             app_version,
             check_update,
             quit
         ])
         .setup(|app| {
+            proxy::start();
             // Release builds: enable autostart on first run, warm up yt-dlp, and auto-update in background.
             #[cfg(not(debug_assertions))]
             {
