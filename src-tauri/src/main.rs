@@ -69,6 +69,21 @@ fn activate_window(window: WebviewWindow, hwnd: isize) {
 }
 
 #[tauri::command]
+async fn list_browser_tabs(hwnd: isize) -> Vec<win::BrowserTab> {
+    tauri::async_runtime::spawn_blocking(move || win::list_browser_tabs(hwnd))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn select_browser_tab(window: WebviewWindow, hwnd: isize, index: usize) {
+    let _ = tauri::async_runtime::spawn_blocking(move || win::select_browser_tab(hwnd, index)).await;
+    if let Ok(self_hwnd) = window.hwnd() {
+        win::keep_on_top(self_hwnd.0 as isize);
+    }
+}
+
+#[tauri::command]
 fn launch(path: String) -> Result<(), String> {
     // explorer handles .exe and .lnk the same way a double-click does
     std::process::Command::new("explorer").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -187,6 +202,8 @@ fn main() {
             set_y,
             list_windows,
             activate_window,
+            list_browser_tabs,
+            select_browser_tab,
             launch,
             search_local,
             system_media_info,

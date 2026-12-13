@@ -4,15 +4,24 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR, VARIANT};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElementArray,
+    IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, TreeScope_Children,
+    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_InvokePatternId,
+    UIA_SelectionItemPatternId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
 };
 use windows::Win32::UI::Shell::ExtractIconExW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -23,6 +32,33 @@ pub struct WinInfo {
     title: String,
     exe: String,
     icon: Option<String>,
+    is_browser: bool,
+}
+
+#[derive(Serialize)]
+pub struct BrowserTab {
+    index: usize,
+    title: String,
+    active: bool,
+}
+
+fn is_browser_exe(exe: &str) -> bool {
+    matches!(
+        exe.to_lowercase().as_str(),
+        "chrome"
+            | "msedge"
+            | "brave"
+            | "firefox"
+            | "opera"
+            | "vivaldi"
+            | "browser"
+            | "arc"
+            | "chromium"
+            | "thorium"
+            | "zen"
+            | "floorp"
+            | "waterfox"
+    )
 }
 
 fn icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
@@ -205,7 +241,8 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
     }
     let (exe_path, exe) = exe_path_and_name(pid);
     let icon = window_icon(hwnd, &exe_path);
-    out.push(WinInfo { hwnd: hwnd.0 as isize, title, exe, icon });
+    let is_browser = is_browser_exe(&exe);
+    out.push(WinInfo { hwnd: hwnd.0 as isize, title, exe, icon, is_browser });
     TRUE
 }
 
@@ -224,6 +261,112 @@ pub fn activate(hwnd: isize) {
             let _ = ShowWindow(h, SW_RESTORE);
         }
         let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Strip noisy Chromium accessibility suffixes like " - Memory usage - 245 MB".
+fn clean_tab_title(raw: &str) -> String {
+    let mut s = raw.trim();
+    for marker in [" - High memory usage", " - Memory usage"] {
+        if let Some(i) = s.find(marker) {
+            s = s[..i].trim_end();
+        }
+    }
+    s.to_string()
+}
+
+unsafe fn find_tab_elements(
+    uia: &IUIAutomation,
+    hwnd: isize,
+) -> Option<IUIAutomationElementArray> {
+    let root: IUIAutomationElement = uia.ElementFromHandle(HWND(hwnd as *mut c_void)).ok()?;
+    let tab_item_cond = uia
+        .CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_TabItemControlTypeId.0 as i32),
+        )
+        .ok()?;
+
+    // Fast path: locate the Tab strip container first so we skip walking the webpage DOM.
+    if let Ok(tab_strip_cond) = uia.CreatePropertyCondition(
+        UIA_ControlTypePropertyId,
+        &VARIANT::from(UIA_TabControlTypeId.0 as i32),
+    ) {
+        if let Ok(strip) = root.FindFirst(TreeScope_Descendants, &tab_strip_cond) {
+            if let Ok(arr) = strip.FindAll(TreeScope_Children, &tab_item_cond) {
+                if arr.Length().unwrap_or(0) > 0 {
+                    return Some(arr);
+                }
+            }
+            if let Ok(arr) = strip.FindAll(TreeScope_Descendants, &tab_item_cond) {
+                if arr.Length().unwrap_or(0) > 0 {
+                    return Some(arr);
+                }
+            }
+        }
+    }
+    root.FindAll(TreeScope_Descendants, &tab_item_cond).ok()
+}
+
+pub fn list_browser_tabs(hwnd: isize) -> Vec<BrowserTab> {
+    unsafe {
+        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let res = (|| -> Option<Vec<BrowserTab>> {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let arr = find_tab_elements(&uia, hwnd)?;
+            let len = arr.Length().ok()?;
+            let mut tabs = Vec::with_capacity(len as usize);
+            for i in 0..len {
+                let Ok(el) = arr.GetElement(i) else { continue };
+                let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                let title = clean_tab_title(&name);
+                if title.is_empty() {
+                    continue;
+                }
+                let active = el
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                        UIA_SelectionItemPatternId,
+                    )
+                    .ok()
+                    .and_then(|p| p.CurrentIsSelected().ok())
+                    .map(|b| b.as_bool())
+                    .unwrap_or(false);
+                tabs.push(BrowserTab { index: i as usize, title, active });
+            }
+            Some(tabs)
+        })()
+        .unwrap_or_default();
+        if com_ok {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+pub fn select_browser_tab(hwnd: isize, index: usize) {
+    activate(hwnd);
+    unsafe {
+        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let _ = (|| -> Option<()> {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let arr = find_tab_elements(&uia, hwnd)?;
+            let el = arr.GetElement(index as i32).ok()?;
+            if let Ok(sel) =
+                el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+            {
+                let _ = sel.Select();
+            } else if let Ok(inv) =
+                el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            {
+                let _ = inv.Invoke();
+            }
+            Some(())
+        })();
+        if com_ok {
+            CoUninitialize();
+        }
     }
 }
 

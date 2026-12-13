@@ -168,12 +168,13 @@ function applyLang() {
 /* ---------- notch modes, smooth transitions & auto-hide ---------- */
 // Logical window bounds per mode; anchored at edge & settings.topGap.
 const BOUNDS = {
-  collapsed: [26, 160],  // gray pull-tab (10-13x146) + unclipped pull-out shadow room
-  dock:      [74, 174],  // dock (54x146) + soft glass shadow room
-  mini:      [228, 174], // dock (54) + bridge (8) + hover mini-player (148x146) + shadow room
-  tabs:      [136, 174], // dock (54) + bridge (8) + vertical 3-icon strip (54) + shadow room
-  music:     [436, 530], // dock (54) + bridge (8) + music panel (354) + shadow room
-  settings:  [374, 492], // dock (54) + bridge (8) + settings panel (292) + shadow room
+  collapsed:   [26, 160],  // gray pull-tab (10-13x146) + unclipped pull-out shadow room
+  dock:        [74, 174],  // dock (54x146) + soft glass shadow room
+  mini:        [228, 174], // dock (54) + bridge (8) + hover mini-player (148x146) + shadow room
+  tabs:        [136, 174], // dock (54) + bridge (8) + vertical 3-icon strip (54) + shadow room
+  tabsBrowser: [196, 174], // tabs + bridge (6) + compact icon-only browser rail (54x146) + shadow room
+  music:       [436, 530], // dock (54) + bridge (8) + music panel (354) + shadow room
+  settings:    [374, 492], // dock (54) + bridge (8) + settings panel (292) + shadow room
 };
 
 let mode = 'collapsed';
@@ -204,6 +205,7 @@ function syncButtons() {
 
 function finishCollapse() {
   stopSysMediaPoll();
+  hideBrowserTabs(false);
   mode = 'collapsed';
   shellEl.classList.remove('closing');
   shellEl.hidden = true;
@@ -253,14 +255,19 @@ async function setMode(next, force = false) {
     stopSysMediaPoll();
   }
   if (next === 'mini') {
+    hideBrowserTabs(false);
     replayAnim($('#slot-mini .flyout'));
     renderNow();
   } else if (next === 'tabs') {
-    replayAnim($('#slot-tabs .flyout'));
+    hideBrowserTabs(false);
+    replayAnim($('#slot-tabs .tabs-strip'));
     renderTabs();
   } else if (next === 'settings') {
+    hideBrowserTabs(false);
     replayAnim($('#slot-settings .flyout'));
     refreshYtHint();
+  } else if (next === 'dock' || next === 'music') {
+    hideBrowserTabs(false);
   }
   syncButtons();
 }
@@ -409,48 +416,178 @@ const avatar = name => el('div', { className: 'avatar', textContent: (name || '?
 /* ---------- vertical icon-only open tabs switcher (smooth spring wheel scroll) ---------- */
 const tabRail = $('#tab-icons');
 const TAB_STEP = 46; // 40px icon + 6px gap
-let railTarget = 0;
-let railPos = 0;
-let railRaf = 0;
 
-function updateScrollHint() {
-  const max = tabRail.scrollHeight - tabRail.clientHeight;
-  $('#tabs-more').hidden = max <= 2;
-  $('#tabs-more').style.opacity = tabRail.scrollTop >= max - 2 ? '0.35' : '1';
+function makeSmoothRail(railEl, hintEl) {
+  let target = 0, pos = 0, raf = 0;
+  function updateHint() {
+    const max = railEl.scrollHeight - railEl.clientHeight;
+    hintEl.hidden = max <= 2;
+    hintEl.style.opacity = railEl.scrollTop >= max - 2 ? '0.35' : '1';
+  }
+  function step() {
+    const diff = target - pos;
+    if (Math.abs(diff) < 0.4) {
+      pos = target;
+      railEl.scrollTop = pos;
+      raf = 0;
+      updateHint();
+      return;
+    }
+    pos += diff * 0.24;
+    railEl.scrollTop = pos;
+    updateHint();
+    raf = requestAnimationFrame(step);
+  }
+  railEl.addEventListener('wheel', e => {
+    const max = railEl.scrollHeight - railEl.clientHeight;
+    if (max <= 0) return;
+    e.preventDefault();
+    if (!raf) pos = railEl.scrollTop;
+    const dir = Math.sign(e.deltaY);
+    target = Math.max(0, Math.min(max, Math.round(target / TAB_STEP) * TAB_STEP + dir * TAB_STEP));
+    if (!raf) raf = requestAnimationFrame(step);
+  }, { passive: false });
+  return {
+    reset() {
+      cancelAnimationFrame(raf);
+      raf = 0; target = 0; pos = 0;
+      railEl.scrollTop = 0;
+      updateHint();
+    },
+  };
 }
 
-function animateRail() {
-  const diff = railTarget - railPos;
-  if (Math.abs(diff) < 0.4) {
-    railPos = railTarget;
-    tabRail.scrollTop = railPos;
-    railRaf = 0;
-    updateScrollHint();
+const mainRailCtrl = makeSmoothRail(tabRail, $('#tabs-more'));
+const browserSlot = $('#browser-slot');
+const browserTabList = $('#browser-tab-list');
+const browserRailCtrl = makeSmoothRail(browserTabList, $('#btabs-more'));
+let browserHoverSeq = 0;
+let browserHoverTimer = null;
+let browserTabsOpen = false;
+let activeBrowserHwnd = null;
+
+const SITE_RULES = [
+  [/\byoutube\b/i, 'youtube.com'],
+  [/\bgithub\b|^[a-z0-9_-]+\/[a-z0-9_.-]+/i, 'github.com'],
+  [/\breddit\b|\br\/[a-z0-9_]+/i, 'reddit.com'],
+  [/\bfacebook\b/i, 'facebook.com'],
+  [/\bmessenger\b/i, 'messenger.com'],
+  [/\binstagram\b/i, 'instagram.com'],
+  [/\btiktok\b/i, 'tiktok.com'],
+  [/\bchatgpt\b|\bopenai\b/i, 'chatgpt.com'],
+  [/\bclaude\b/i, 'claude.ai'],
+  [/\bgemini\b/i, 'gemini.google.com'],
+  [/\bgmail\b|@gmail\.com/i, 'mail.google.com'],
+  [/\bgoogle docs\b/i, 'docs.google.com'],
+  [/\bgoogle drive\b/i, 'drive.google.com'],
+  [/\bgoogle\b/i, 'google.com'],
+  [/\bdiscord\b/i, 'discord.com'],
+  [/\btwitch\b/i, 'twitch.tv'],
+  [/\bnetflix\b/i, 'netflix.com'],
+  [/\bspotify\b/i, 'spotify.com'],
+  [/\bsoundcloud\b/i, 'soundcloud.com'],
+  [/\bshopee\b/i, 'shopee.vn'],
+  [/\bzalo\b/i, 'zalo.me'],
+  [/\bnotion\b/i, 'notion.so'],
+  [/\bfigma\b/i, 'figma.com'],
+  [/\bcanva\b/i, 'canva.com'],
+  [/\bstack overflow\b/i, 'stackoverflow.com'],
+  [/\bwikipedia\b/i, 'wikipedia.org'],
+  [/\bvoz\b/i, 'voz.vn'],
+  [/\btft\b|\bteamfight tactics\b/i, 'teamfighttactics.leagueoflegends.com'],
+  [/\bsteam\b/i, 'store.steampowered.com'],
+  [/\bvercel\b/i, 'vercel.com'],
+  [/\bcloudflare\b/i, 'cloudflare.com'],
+  [/\bx\b|\btwitter\b/i, 'x.com'],
+];
+const BADGE_COLORS = [
+  'linear-gradient(135deg,#38bdf8,#6366f1)',
+  'linear-gradient(135deg,#a855f7,#ec4899)',
+  'linear-gradient(135deg,#34d399,#0ea5e9)',
+  'linear-gradient(135deg,#fb923c,#f43f5e)',
+  'linear-gradient(135deg,#60a5fa,#8b5cf6)',
+];
+
+function makeTabBadge(title) {
+  let h = 0;
+  for (let i = 0; i < title.length; i++) h = (h * 31 + title.charCodeAt(i)) | 0;
+  const words = title.replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  const abbr = words.length >= 2
+    ? (words[0][0] + words[1][0]).toUpperCase()
+    : (words[0] || title || '?').slice(0, 2).toUpperCase();
+  const badge = el('span', { className: 'site-badge', textContent: abbr });
+  badge.style.background = BADGE_COLORS[Math.abs(h) % BADGE_COLORS.length];
+  return badge;
+}
+
+function browserTabIcon(title) {
+  const hit = SITE_RULES.find(([re]) => re.test(title));
+  if (!hit) return makeTabBadge(title);
+  const img = el('img', {
+    src: `https://www.google.com/s2/favicons?sz=64&domain=${hit[1]}`,
+    alt: title,
+  });
+  img.onerror = () => img.replaceWith(makeTabBadge(title));
+  return img;
+}
+
+function hideBrowserTabs(resize = true) {
+  clearTimeout(browserHoverTimer);
+  browserHoverSeq++;
+  activeBrowserHwnd = null;
+  tabRail.querySelectorAll('.tab-ico.expanded').forEach(b => b.classList.remove('expanded'));
+  if (!browserTabsOpen) return;
+  browserTabsOpen = false;
+  browserSlot.hidden = true;
+  if (resize && mode === 'tabs') {
+    const [w, h] = BOUNDS.tabs;
+    invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
+  }
+}
+
+async function showBrowserTabs(winInfo, btnEl) {
+  if (activeBrowserHwnd === winInfo.hwnd && browserTabsOpen) return;
+  const seq = ++browserHoverSeq;
+  const tabs = await invoke('list_browser_tabs', { hwnd: winInfo.hwnd }).catch(() => []);
+  if (seq !== browserHoverSeq || mode !== 'tabs') return;
+  if (!tabs || tabs.length <= 1) {
+    hideBrowserTabs(true);
     return;
   }
-  railPos += diff * 0.24;
-  tabRail.scrollTop = railPos;
-  updateScrollHint();
-  railRaf = requestAnimationFrame(animateRail);
-}
 
-tabRail.addEventListener('wheel', e => {
-  const max = tabRail.scrollHeight - tabRail.clientHeight;
-  if (max <= 0) return;
-  e.preventDefault();
-  if (!railRaf) railPos = tabRail.scrollTop;
-  const dir = Math.sign(e.deltaY);
-  railTarget = Math.max(0, Math.min(max, Math.round(railTarget / TAB_STEP) * TAB_STEP + dir * TAB_STEP));
-  if (!railRaf) railRaf = requestAnimationFrame(animateRail);
-}, { passive: false });
+  activeBrowserHwnd = winInfo.hwnd;
+  tabRail.querySelectorAll('.tab-ico.expanded').forEach(b => b.classList.remove('expanded'));
+  btnEl.classList.add('expanded');
+
+  const [w, h] = BOUNDS.tabsBrowser;
+  await invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
+  if (seq !== browserHoverSeq || mode !== 'tabs') return;
+
+  browserTabList.replaceChildren(...tabs.map((t, idx) => {
+    const btn = el(
+      'button',
+      { className: `tab-ico${t.active ? ' active-tab' : ''}`, title: t.title },
+      browserTabIcon(t.title),
+    );
+    btn.onclick = () => {
+      cancelCollapse();
+      browserTabList.querySelectorAll('.tab-ico.active-tab').forEach(b => b.classList.remove('active-tab'));
+      btn.classList.add('active-tab');
+      invoke('select_browser_tab', { hwnd: winInfo.hwnd, index: t.index });
+    };
+    const li = el('li', {}, btn);
+    li.style.animationDelay = `${Math.min(idx, 3) * 35}ms`;
+    return li;
+  }));
+  const wasOpen = browserTabsOpen;
+  browserTabsOpen = true;
+  browserSlot.hidden = false;
+  browserRailCtrl.reset();
+  if (!wasOpen) replayAnim(browserSlot.querySelector('.browser-tabs'));
+}
 
 async function renderTabs() {
   const wins = await invoke('list_windows');
-  cancelAnimationFrame(railRaf);
-  railRaf = 0;
-  railTarget = 0;
-  railPos = 0;
-
   if (!wins.length) {
     tabRail.replaceChildren(el('li', { className: 'tab-empty', textContent: tr('empty') }));
     $('#tabs-more').hidden = true;
@@ -466,12 +603,20 @@ async function renderTabs() {
       cancelCollapse();
       invoke('activate_window', { hwnd: w.hwnd });
     };
+    btn.addEventListener('mouseenter', () => {
+      clearTimeout(browserHoverTimer);
+      if (!w.is_browser) {
+        hideBrowserTabs(true);
+        return;
+      }
+      browserHoverTimer = setTimeout(() => showBrowserTabs(w, btn), 70);
+    });
+    btn.addEventListener('mouseleave', () => clearTimeout(browserHoverTimer));
     const li = el('li', {}, btn);
     li.style.animationDelay = `${Math.min(idx, 3) * 35}ms`;
     return li;
   }));
-  tabRail.scrollTop = 0;
-  updateScrollHint();
+  mainRailCtrl.reset();
 }
 
 /* ---------- music ---------- */

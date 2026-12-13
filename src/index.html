@@ -122,12 +122,20 @@
       </section>
     </div>
 
-    <!-- Flyout 2: Open windows vertical icon strip (max 3 visible, wheel to scroll) -->
+    <!-- Flyout 2: Open windows vertical icon strip (max 3 visible, wheel to scroll) + browser tabs -->
     <div id="slot-tabs" class="flyout-slot slot-tabs" hidden>
-      <section class="flyout tabs-strip" aria-label="Open apps">
-        <ul id="tab-icons" class="icon-rail"></ul>
-        <div id="tabs-more" class="scroll-hint" hidden data-i18n-title="scrollMore" title="Scroll wheel to see more">•••</div>
-      </section>
+      <div class="tabs-row">
+        <section class="flyout tabs-strip" aria-label="Open apps">
+          <ul id="tab-icons" class="icon-rail"></ul>
+          <div id="tabs-more" class="scroll-hint" hidden data-i18n-title="scrollMore" title="Scroll wheel to see more">•••</div>
+        </section>
+        <div id="browser-slot" class="browser-slot" hidden>
+          <section class="flyout browser-tabs" aria-label="Browser tabs">
+            <ul id="browser-tab-list" class="icon-rail"></ul>
+            <div id="btabs-more" class="scroll-hint" hidden data-i18n-title="scrollMore" title="Scroll wheel to see more">•••</div>
+          </section>
+        </div>
+      </div>
     </div>
 
     <!-- Flyout 3: Settings -->
