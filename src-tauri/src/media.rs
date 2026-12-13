@@ -1,8 +1,9 @@
 // Windows SMTC (control Spotify/browsers playing on this PC) + optional YouTube via yt-dlp.
 use serde::Serialize;
+use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
@@ -196,12 +197,167 @@ fn valid_yt_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+const YTM_SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search";
+// YouTube Music filter params: Songs tab & Music Videos tab.
+const YTM_SONGS_PARAM: &str = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D";
+const YTM_VIDEOS_PARAM: &str = "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D";
+
+fn is_non_music_title(title: &str) -> bool {
+    let t = title.to_lowercase();
+    const BLOCK: &[&str] = &[
+        "review", "reaction", "react ", "phản ứng", "phân tích", "bình luận",
+        "giải thích", "interview", "phỏng vấn", "podcast", "vlog", "unboxing",
+        "trailer", "teaser", "behind the scenes", "hậu trường", "tutorial",
+        "hướng dẫn", "gameplay", "highlights", "tin tức", "drama", "full movie",
+        "phim ", "tập ", "episode", "making of", "documentary",
+    ];
+    BLOCK.iter().any(|w| t.contains(w))
+}
+
+fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Result<Vec<YtTrack>, String> {
+    let payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20260101.01.00",
+                "hl": "en",
+                "gl": "VN"
+            }
+        },
+        "query": query,
+        "params": params
+    })
+    .to_string();
+
+    let mut child = Command::new("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json; charset=utf-8",
+            "-H",
+            "Origin: https://music.youtube.com",
+            "--data-binary",
+            "@-",
+            YTM_SEARCH_URL,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to search YouTube Music: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("YouTube Music search error: {e}"))?;
+    if !out.status.success() {
+        return Err("YouTube Music search failed".into());
+    }
+
+    let root: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|_| "Invalid YouTube Music response")?;
+    let shelves = root
+        .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array());
+    let Some(shelves) = shelves else {
+        return Ok(Vec::new());
+    };
+
+    let mut tracks = Vec::new();
+    for shelf in shelves {
+        let Some(items) = shelf.pointer("/musicShelfRenderer/contents").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for item in items {
+            if tracks.len() >= limit {
+                break;
+            }
+            let Some(m) = item.get("musicResponsiveListItemRenderer") else { continue };
+            let id = m
+                .pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
+                .or_else(|| m.pointer("/playlistItemData/videoId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !valid_yt_id(id) {
+                continue;
+            }
+            let title = m
+                .pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if title.is_empty() || (filter_titles && is_non_music_title(&title)) {
+                continue;
+            }
+            let artist = m
+                .pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text/runs")
+                .and_then(|v| v.as_array())
+                .map(|runs| {
+                    let mut s = String::new();
+                    for r in runs {
+                        let txt = r.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                        if txt.contains('•') {
+                            break;
+                        }
+                        s.push_str(txt);
+                    }
+                    s.trim().to_string()
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "YouTube Music".into());
+
+            let cover = m
+                .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.last())
+                .and_then(|t| t.get("url"))
+                .and_then(|u| u.as_str())
+                .map(|u| u.replace("w60-h60", "w300-h300").replace("w120-h120", "w300-h300"))
+                .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+
+            if !tracks.iter().any(|t: &YtTrack| t.id == id) {
+                tracks.push(YtTrack { id: id.to_string(), title, artist, cover });
+            }
+        }
+    }
+    Ok(tracks)
+}
+
 pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, String> {
-    let bin = ensure_ytdlp(data_dir)?;
     let q = query.trim();
     if q.is_empty() {
         return Ok(Vec::new());
     }
+    // Primary: YouTube Music Songs-only shelf (pure studio tracks, zero reviews/reactions/vlogs).
+    if let Ok(mut songs) = ytm_query(q, YTM_SONGS_PARAM, 12, false) {
+        // Supplement with filtered YouTube Music Videos only when few official songs match (covers/remixes).
+        if songs.len() < 4 {
+            if let Ok(vids) = ytm_query(q, YTM_VIDEOS_PARAM, 8, true) {
+                for v in vids {
+                    if songs.len() >= 12 {
+                        break;
+                    }
+                    if !songs.iter().any(|t| t.id == v.id) {
+                        songs.push(v);
+                    }
+                }
+            }
+        }
+        if !songs.is_empty() {
+            return Ok(songs);
+        }
+    }
+
+    // Fallback: yt-dlp filtered search if YouTube Music API is unreachable.
+    let bin = ensure_ytdlp(data_dir)?;
     let out = Command::new(bin)
         .args([
             "--flat-playlist",
@@ -209,7 +365,7 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
             "--no-warnings",
             "--skip-download",
             "--no-playlist",
-            &format!("ytsearch10:{q}"),
+            &format!("ytsearch12:{q} official audio"),
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -225,12 +381,16 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
         if v.get("is_live").and_then(|x| x.as_bool()) == Some(true) {
             continue;
         }
+        let dur = v.get("duration").and_then(|x| x.as_f64()).unwrap_or(180.0);
+        if !(45.0..=900.0).contains(&dur) {
+            continue;
+        }
         let Some(id) = v.get("id").and_then(|x| x.as_str()) else { continue };
         if !valid_yt_id(id) {
             continue;
         }
         let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        if title.is_empty() {
+        if title.is_empty() || is_non_music_title(&title) {
             continue;
         }
         let artist = v

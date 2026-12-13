@@ -50,7 +50,7 @@ const Sources = {
   archive: {
     label: 'Archive', ads: false,
     async search(q) {
-      const query = encodeURIComponent(`(${q}) AND mediatype:audio`);
+      const query = encodeURIComponent(`(${q}) AND mediatype:audio AND (collection:audio_music OR collection:etree OR subject:music)`);
       const j = await getJson(`https://archive.org/advancedsearch.php?q=${query}&fl[]=identifier&fl[]=title&fl[]=creator&rows=10&output=json`);
       return j.response.docs.map(d => ({
         id: 'archive:' + d.identifier, source: 'archive',
