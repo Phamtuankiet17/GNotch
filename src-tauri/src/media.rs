@@ -409,9 +409,165 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
     Ok(tracks)
 }
 
-pub fn yt_stream(id: &str, data_dir: Option<&Path>) -> Result<String, String> {
+const YT_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const YT_VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+fn visitor_cache() -> &'static Mutex<Option<String>> {
+    static VISITOR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    VISITOR.get_or_init(|| Mutex::new(None))
+}
+
+fn extract_visitor_id(raw: &str) -> Option<String> {
+    let mut rest = raw;
+    while let Some(idx) = rest.find("\"Cg") {
+        let after = &rest[idx + 1..];
+        let Some(end) = after.find('"') else { break };
+        let cand = &after[..end];
+        if cand.len() >= 20
+            && cand
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'%'))
+        {
+            return Some(cand.to_string());
+        }
+        rest = &after[end..];
+    }
+    None
+}
+
+pub fn warm_visitor_id() -> Option<String> {
+    if let Ok(c) = visitor_cache().lock() {
+        if let Some(v) = c.as_ref() {
+            return Some(v.clone());
+        }
+    }
+    let out = Command::new("curl.exe")
+        .args(["-fsSL", "--max-time", "6", "-A", YT_VISION_UA, "https://www.youtube.com/sw.js_data"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let vid = extract_visitor_id(&raw)?;
+    if let Ok(mut c) = visitor_cache().lock() {
+        *c = Some(vid.clone());
+    }
+    Some(vid)
+}
+
+/// Fast direct audio URL lookup (~110-160ms vs ~3.6s for spawning yt-dlp).
+/// Uses the same VISIONOS 1.02 client yt-dlp uses so HTML5 Range: bytes=0- returns HTTP 206.
+fn yt_fast_stream(id: &str) -> Result<String, String> {
+    let vid = warm_visitor_id().ok_or("No visitorData")?;
+    let payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "VISIONOS",
+                "clientVersion": "1.02",
+                "deviceMake": "Apple",
+                "deviceModel": "RealityDevice17,1",
+                "userAgent": YT_VISION_UA,
+                "osName": "visionOS",
+                "osVersion": "26.5.23O471",
+                "hl": "en",
+                "timeZone": "UTC",
+                "utcOffsetMinutes": 0,
+                "visitorData": vid
+            }
+        },
+        "videoId": id,
+        "playbackContext": {
+            "contentPlaybackContext": { "html5Preference": "HTML5_PREF_WANTS" }
+        },
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    })
+    .to_string();
+
+    let mut child = Command::new("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "6",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            &format!("User-Agent: {YT_VISION_UA}"),
+            "-H",
+            "X-Youtube-Client-Name: 101",
+            "-H",
+            "X-Youtube-Client-Version: 1.02",
+            "-H",
+            "Origin: https://www.youtube.com",
+            "-H",
+            &format!("X-Goog-Visitor-Id: {vid}"),
+            "--data-binary",
+            "@-",
+            YT_PLAYER_URL,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Fast stream failed: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("Fast stream HTTP error".into());
+    }
+    let root: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "Bad JSON")?;
+    let Some(formats) = root
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(|v| v.as_array())
+    else {
+        // Clear cached visitorData in case it expired.
+        if let Ok(mut c) = visitor_cache().lock() {
+            *c = None;
+        }
+        return Err("No adaptiveFormats".into());
+    };
+
+    // Prefer AAC in MP4 (mp4a / itag 140) or Opus in WebM; avoid unsupported AC-3/EC-3 codecs.
+    let best = formats
+        .iter()
+        .filter_map(|f| {
+            let mime = f.get("mimeType")?.as_str()?;
+            let url = f.get("url")?.as_str()?;
+            if !mime.starts_with("audio/") || !url.starts_with("https://") {
+                return None;
+            }
+            let pref = if mime.contains("mp4a") {
+                2u8
+            } else if mime.contains("opus") {
+                1u8
+            } else {
+                return None;
+            };
+            let br = f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
+            Some((pref, br, url))
+        })
+        .max_by_key(|(pref, br, _)| (*pref, *br))
+        .ok_or("No direct audio URL")?;
+
+    Ok(best.2.to_string())
+}
+
+pub fn yt_stream(id: &str, data_dir: Option<&Path>, force_ytdlp: bool) -> Result<String, String> {
     if !valid_yt_id(id) {
         return Err("Invalid YouTube ID".into());
+    }
+    if !force_ytdlp {
+        if let Ok(url) = yt_fast_stream(id) {
+            return Ok(url);
+        }
     }
     let bin = ensure_ytdlp(data_dir)?;
     let out = Command::new(bin)

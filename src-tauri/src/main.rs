@@ -148,9 +148,10 @@ async fn yt_search(app: AppHandle, query: String) -> Result<Vec<media::YtTrack>,
 }
 
 #[tauri::command]
-async fn yt_stream(app: AppHandle, id: String) -> Result<String, String> {
+async fn yt_stream(app: AppHandle, id: String, force_ytdlp: Option<bool>) -> Result<String, String> {
     let dir = app.path().app_data_dir().ok();
-    tauri::async_runtime::spawn_blocking(move || media::yt_stream(&id, dir.as_deref()))
+    let force = force_ytdlp.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || media::yt_stream(&id, dir.as_deref(), force))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -201,33 +202,42 @@ fn main() {
             // Release builds: enable autostart on first run, warm up yt-dlp, and auto-update in background.
             #[cfg(not(debug_assertions))]
             {
-                use tauri_plugin_autostart::ManagerExt;
-                let first = app.path().app_data_dir()?.join(".first-run-done");
-                if !first.exists() {
-                    let _ = app.autolaunch().enable();
-                    let _ = std::fs::create_dir_all(first.parent().unwrap());
-                    let _ = std::fs::write(&first, "");
+                let is_dev_target = std::env::current_exe()
+                    .map(|p| p.to_string_lossy().to_lowercase().contains(r"\target\release\"))
+                    .unwrap_or(false);
+
+                if !is_dev_target {
+                    use tauri_plugin_autostart::ManagerExt;
+                    let first = app.path().app_data_dir()?.join(".first-run-done");
+                    if !first.exists() {
+                        let _ = app.autolaunch().enable();
+                        let _ = std::fs::create_dir_all(first.parent().unwrap());
+                        let _ = std::fs::write(&first, "");
+                    }
                 }
 
                 let data_dir = app.path().app_data_dir().ok();
                 std::thread::spawn(move || {
+                    let _ = media::warm_visitor_id();
                     let _ = media::ensure_ytdlp(data_dir.as_deref());
                 });
 
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = tauri::async_runtime::spawn_blocking(|| {
-                        std::thread::sleep(std::time::Duration::from_secs(6));
-                    })
-                    .await;
-                    if let Ok(updater) = handle.updater() {
-                        if let Ok(Some(update)) = updater.check().await {
-                            if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
-                                handle.restart();
+                if !is_dev_target {
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = tauri::async_runtime::spawn_blocking(|| {
+                            std::thread::sleep(std::time::Duration::from_secs(6));
+                        })
+                        .await;
+                        if let Ok(updater) = handle.updater() {
+                            if let Ok(Some(update)) = updater.check().await {
+                                if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                                    handle.restart();
+                                }
                             }
                         }
-                    }
-                });
+                    });
+                }
             }
 
             let quit = MenuItem::with_id(app, "quit", "Quit GNotch", true, None::<&str>)?;

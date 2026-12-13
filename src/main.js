@@ -520,6 +520,13 @@ function trackItem(t, list, i) {
     acts);
   if (current()?.id === t.id) li.classList.add('playing');
   li.onclick = () => (view === 'queue' ? playAt(i) : playList(list, i));
+  if (t.source === 'youtube') {
+    let preTimer = null;
+    li.addEventListener('mouseenter', () => {
+      preTimer = setTimeout(() => prefetchTrack(t), 140);
+    });
+    li.addEventListener('mouseleave', () => clearTimeout(preTimer));
+  }
   return li;
 }
 
@@ -549,13 +556,17 @@ function renderList() {
 }
 document.querySelectorAll('.subtabs button').forEach(b => (b.onclick = () => { view = b.dataset.view; openList = null; renderList(); }));
 
+let searchSeq = 0;
+
 $('#search-form').onsubmit = async e => {
   e.preventDefault();
   const q = $('#q').value.trim();
   if (!q) return;
+  const seq = ++searchSeq;
   status(tr('searching'));
   view = 'results'; openList = null;
   const { items, errors } = await searchAll(q, settings.sources);
+  if (seq !== searchSeq) return;
   results = items;
   store.set('lastResults', results);
   if (results.length) {
@@ -570,41 +581,73 @@ $('#search-form').onsubmit = async e => {
   renderList();
 };
 
+let playSeq = 0;
+let erroredSeq = -1;
+let loadingTrack = false;
+
+function stopAudioNow() {
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  setSeekUI(0, 0);
+}
+
 function playList(list, i) { queue = [...list]; playAt(i); }
 
 async function playAt(i, retried = false) {
   if (i < 0 || i >= queue.length) return;
+  const seq = ++playSeq;
+  loadingTrack = true;
+  stopAudioNow();
   qi = i; saveQueue();
   const t = current();
   renderNow(); renderList();
   try {
-    if (t.source === 'youtube') status(tr('loadingAudio'));
-    audio.src = await Sources[t.source].url(t);
+    const url = await Sources[t.source].url(t, retried);
+    if (seq !== playSeq) return; // user switched tracks while stream URL was loading
+    audio.src = url;
+    audio.defaultPlaybackRate = settings.rate;
+    audio.playbackRate = settings.rate;
+    loadingTrack = false;
     await audio.play();
+    if (seq !== playSeq) return;
     status('');
+    prefetchTrack(queue[qi + 1]);
   } catch (err) {
-    if (err?.name === 'AbortError') return;
-    onPlayError(retried);
+    if (seq === playSeq) loadingTrack = false;
+    if (seq !== playSeq || err?.name === 'AbortError') return;
+    onPlayError(retried, seq);
   }
 }
 
-async function onPlayError(retried) {
+async function onPlayError(retried, seq) {
+  if (seq !== playSeq || erroredSeq === seq) return;
+  erroredSeq = seq;
   const t = current();
   if (!t) return;
   if (!retried) {
+    if (t.source === 'youtube') {
+      ytUrlCache.delete(t.ytid);
+      return playAt(qi, true); // retry the exact same YouTube song via yt-dlp fallback
+    }
     status(tr('sourceErr', sourceLabel(t.source)));
     const alt = await findAlternative(t, settings.sources);
+    if (seq !== playSeq) return; // user switched tracks while searching fallback
     if (alt) { queue[qi] = alt; return playAt(qi, true); }
   }
+  if (seq !== playSeq) return;
   status(tr('playFailed'));
   next();
 }
-audio.onerror = () => { if (audio.src) onPlayError(false); };
+audio.onerror = () => {
+  if (audio.getAttribute('src')) onPlayError(false, playSeq);
+};
 
 function next() { if (qi < queue.length - 1) playAt(qi + 1); }
 function prev() { if (audio.currentTime > 3) audio.currentTime = 0; else if (qi > 0) playAt(qi - 1); }
 function togglePlay() {
-  if (!audio.src && current()) return playAt(qi);
+  if (loadingTrack) return;
+  if (!audio.getAttribute('src') && current()) return playAt(qi);
   audio.paused ? audio.play() : audio.pause();
 }
 

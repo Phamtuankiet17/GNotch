@@ -1,6 +1,8 @@
 // Music sources. All built-in sources are ad-free; YouTube is optional (off by default) via yt-dlp.
 const APP_NAME = 'GNotch';
 let audiusHost = null;
+const ytUrlCache = new Map(); // ytid -> { url, exp }
+const ytInFlight = new Map(); // ytid -> Promise<string>
 
 async function getJson(url) {
   const r = await fetch(url);
@@ -33,7 +35,23 @@ const Sources = {
         id: 'yt:' + t.id, source: 'youtube', title: t.title, artist: t.artist, cover: t.cover, ytid: t.id,
       }));
     },
-    async url(t) { return window.__TAURI__.core.invoke('yt_stream', { id: t.ytid }); },
+    async url(t, fresh = false) {
+      if (!fresh) {
+        const hit = ytUrlCache.get(t.ytid);
+        if (hit && hit.exp > Date.now()) return hit.url;
+        const pending = ytInFlight.get(t.ytid);
+        if (pending) return pending;
+      }
+      const p = window.__TAURI__.core
+        .invoke('yt_stream', { id: t.ytid, forceYtdlp: fresh })
+        .then(url => {
+          ytUrlCache.set(t.ytid, { url, exp: Date.now() + 15 * 60_000 });
+          return url;
+        })
+        .finally(() => ytInFlight.delete(t.ytid));
+      if (!fresh) ytInFlight.set(t.ytid, p);
+      return p;
+    },
   },
   audius: {
     label: 'Audius', ads: false,
@@ -78,6 +96,13 @@ async function searchAll(q, enabled) {
     else errors.push(`${Sources[names[i]].label}: ${r.reason}`);
   });
   return { items, errors };
+}
+
+function prefetchTrack(t) {
+  if (!t || t.source !== 'youtube') return;
+  const hit = ytUrlCache.get(t.ytid);
+  if ((hit && hit.exp > Date.now()) || ytInFlight.has(t.ytid)) return;
+  Sources.youtube.url(t, false).catch(() => {});
 }
 
 // Same song from another source, used when the current source fails to play.
