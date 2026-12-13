@@ -1,5 +1,5 @@
 // Music sources. All built-in sources are ad-free; YouTube is optional (off by default) via yt-dlp.
-const APP_NAME = 'NotchWin';
+const APP_NAME = 'GNotch';
 let audiusHost = null;
 
 async function getJson(url) {

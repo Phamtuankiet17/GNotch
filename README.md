@@ -1,13 +1,19 @@
-# GNotch (Notch-Win)
+# GNotch
 
 Lightweight, always-on-top Liquid Glass edge notch for Windows built with Tauri + Rust.
+
+## Download & Install (Windows)
+
+1. Go to [Latest Release](https://github.com/Phamtuankiet17/GNotch/releases/latest) and download `GNotch_*_x64-setup.exe`.
+2. Run the installer — no Node.js, Rust, or Docker required.
+3. GNotch auto-updates automatically whenever a new build is published, and downloads `yt-dlp` on first YouTube search if not already installed.
 
 ## Features
 
 - **Auto-hiding edge notch:** tucks into the left/right screen edge, drags vertically to reposition, expands smoothly on hover, and auto-collapses 2s after the pointer leaves.
-- **Ad-free multi-source music player:** search & stream via YouTube (`yt-dlp`), local Music folder, Audius, and Internet Archive; includes queue, favorites, playlists, hover mini-player with cover art + seekable progress bar, and Windows SMTC external media controls (Spotify, browsers, etc.).
+- **Ad-free multi-source music player:** search & stream via YouTube (`yt-dlp`), local Music folder, Audius, and Internet Archive; includes queue, favorites, playlists, playback speed (`0.5x–2x`), hover mini-player with cover art + seekable progress bar, and Windows SMTC external media controls (Spotify, browsers, etc.).
 - **Quick app/window switcher:** hover to pop out a vertical icon-only rail (max 3 visible, smooth wheel scroll) with real Win32 app icons.
-- **Customizable:** Dark/Light/System Liquid Glass theme, English & Vietnamese language switch, left/right edge, start with Windows, system tray icon.
+- **Customizable:** Dark/Light/System Liquid Glass theme with Aurora Prism rim, English & Vietnamese language switch, left/right edge, start with Windows, system tray icon, auto-updater.
 
 ## Development
 

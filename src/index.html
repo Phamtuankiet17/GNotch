@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Notch-Win</title>
+  <title>GNotch</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="handle" aria-label="Notch-Win" data-i18n-title="handleTip" title="Drag up/down to reposition • Hover to open"></div>
+  <div id="handle" aria-label="GNotch" data-i18n-title="handleTip" title="Drag up/down to reposition • Hover to open"></div>
 
   <div id="shell" hidden>
-    <aside id="dock" aria-label="Notch-Win dock">
+    <aside id="dock" aria-label="GNotch dock">
       <button id="btn-music" class="dock-btn" data-i18n-title="btnMusic" title="Search & play music">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M9 18V5l12-2v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -82,6 +82,7 @@
             <button id="prev" data-i18n-title="prev" title="Previous">⏮</button>
             <button id="play" data-i18n-title="playPause" title="Play / Pause">▶</button>
             <button id="next" data-i18n-title="next" title="Next">⏭</button>
+            <button id="rate-btn" class="rate-pill" data-i18n-title="speedTip" title="Playback speed (click / scroll / right-click = 1x)">1x</button>
             <input id="vol" type="range" min="0" max="1" step="0.01" aria-label="Volume">
           </div>
         </div>
@@ -103,6 +104,7 @@
           <input id="mini-seek" class="glass-range" type="range" min="0" max="1000" value="0" aria-label="Progress">
           <div class="mini-times">
             <span id="mini-cur">0:00</span>
+            <button id="mini-rate" class="rate-pill mini-rate" data-i18n-title="speedTip" title="Playback speed (click / scroll / right-click = 1x)">1x</button>
             <span id="mini-dur">0:00</span>
           </div>
         </div>
@@ -160,7 +162,12 @@
           <label class="row"><input type="checkbox" data-src="audius"> <span>Audius</span></label>
           <label class="row"><input type="checkbox" data-src="archive"> <span>Internet Archive</span></label>
         </fieldset>
-        <button id="quit" data-i18n="quit">Quit Notch-Win</button>
+        <div class="update-row">
+          <span id="app-ver" class="muted">v0.1.0</span>
+          <button id="check-update" data-i18n="checkUpdate">Check for updates</button>
+        </div>
+        <div id="update-msg" class="hint muted" hidden></div>
+        <button id="quit" data-i18n="quit">Quit GNotch</button>
       </section>
     </div>
   </div>

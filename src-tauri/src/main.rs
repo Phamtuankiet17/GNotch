@@ -7,6 +7,7 @@ use std::path::Path;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri_plugin_updater::UpdaterExt;
 
 #[tauri::command]
 fn set_bounds(
@@ -131,24 +132,45 @@ async fn system_media_cmd(cmd: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn yt_available() -> bool {
-    tauri::async_runtime::spawn_blocking(|| media::find_ytdlp().is_some())
+async fn yt_available(app: AppHandle) -> bool {
+    let dir = app.path().app_data_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || media::find_ytdlp(dir.as_deref()).is_some())
         .await
         .unwrap_or(false)
 }
 
 #[tauri::command]
-async fn yt_search(query: String) -> Result<Vec<media::YtTrack>, String> {
-    tauri::async_runtime::spawn_blocking(move || media::yt_search(&query))
+async fn yt_search(app: AppHandle, query: String) -> Result<Vec<media::YtTrack>, String> {
+    let dir = app.path().app_data_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || media::yt_search(&query, dir.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn yt_stream(id: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || media::yt_stream(&id))
+async fn yt_stream(app: AppHandle, id: String) -> Result<String, String> {
+    let dir = app.path().app_data_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || media::yt_stream(&id, dir.as_deref()))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<String, String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Ok("up_to_date".into());
+    };
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    app.restart();
 }
 
 fn main() {
@@ -158,6 +180,7 @@ fn main() {
             None,
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             set_bounds,
             set_y,
@@ -170,10 +193,12 @@ fn main() {
             yt_available,
             yt_search,
             yt_stream,
+            app_version,
+            check_update,
             quit
         ])
         .setup(|app| {
-            // Release builds register themselves to start with Windows on first run.
+            // Release builds: enable autostart on first run, warm up yt-dlp, and auto-update in background.
             #[cfg(not(debug_assertions))]
             {
                 use tauri_plugin_autostart::ManagerExt;
@@ -183,13 +208,33 @@ fn main() {
                     let _ = std::fs::create_dir_all(first.parent().unwrap());
                     let _ = std::fs::write(&first, "");
                 }
+
+                let data_dir = app.path().app_data_dir().ok();
+                std::thread::spawn(move || {
+                    let _ = media::ensure_ytdlp(data_dir.as_deref());
+                });
+
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        std::thread::sleep(std::time::Duration::from_secs(6));
+                    })
+                    .await;
+                    if let Ok(updater) = handle.updater() {
+                        if let Ok(Some(update)) = updater.check().await {
+                            if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                                handle.restart();
+                            }
+                        }
+                    }
+                });
             }
 
-            let quit = MenuItem::with_id(app, "quit", "Quit Notch-Win", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit GNotch", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("Notch-Win")
+                .tooltip("GNotch")
                 .menu(&menu)
                 .on_menu_event(|app, e| {
                     if e.id.as_ref() == "quit" {
@@ -219,5 +264,5 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Notch-Win");
+        .expect("error while running GNotch");
 }

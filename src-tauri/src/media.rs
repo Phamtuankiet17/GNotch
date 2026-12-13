@@ -1,8 +1,9 @@
 // Windows SMTC (control Spotify/browsers playing on this PC) + optional YouTube via yt-dlp.
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
@@ -23,7 +24,7 @@ pub struct SysMedia {
 
 fn is_self_app(id: &str) -> bool {
     let lower = id.to_lowercase();
-    lower.contains("notch-win") || lower.contains("notchwin")
+    lower.contains("gnotch") || lower.contains("notch-win") || lower.contains("notchwin")
 }
 
 fn pretty_app_name(id: &str) -> String {
@@ -120,7 +121,20 @@ pub struct YtTrack {
     cover: String,
 }
 
-pub fn find_ytdlp() -> Option<PathBuf> {
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+
+fn dl_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub fn find_ytdlp(data_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = data_dir {
+        let local_bin = dir.join("yt-dlp.exe");
+        if local_bin.is_file() {
+            return Some(local_bin);
+        }
+    }
     if Command::new("yt-dlp")
         .arg("--version")
         .creation_flags(CREATE_NO_WINDOW)
@@ -148,14 +162,42 @@ pub fn find_ytdlp() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// Returns an existing yt-dlp binary or downloads the official release into app_data_dir once.
+pub fn ensure_ytdlp(data_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(bin) = find_ytdlp(data_dir) {
+        return Ok(bin);
+    }
+    let dir = data_dir.ok_or("No app data directory for yt-dlp")?;
+    let _guard = dl_lock().lock().map_err(|_| "yt-dlp download lock error")?;
+    if let Some(bin) = find_ytdlp(Some(dir)) {
+        return Ok(bin);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create app folder: {e}"))?;
+    let dest = dir.join("yt-dlp.exe");
+    let part = dir.join("yt-dlp.exe.part");
+    let status = Command::new("curl.exe")
+        .args(["-fsSL", "--retry", "2", "-o"])
+        .arg(&part)
+        .arg(YTDLP_URL)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| format!("Failed to download yt-dlp: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err("Failed to auto-download yt-dlp".into());
+    }
+    std::fs::rename(&part, &dest).map_err(|e| format!("Failed to save yt-dlp: {e}"))?;
+    Ok(dest)
+}
+
 fn valid_yt_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 16
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-pub fn yt_search(query: &str) -> Result<Vec<YtTrack>, String> {
-    let bin = find_ytdlp().ok_or("yt-dlp not installed (run: winget install yt-dlp.yt-dlp)")?;
+pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, String> {
+    let bin = ensure_ytdlp(data_dir)?;
     let q = query.trim();
     if q.is_empty() {
         return Ok(Vec::new());
@@ -207,11 +249,11 @@ pub fn yt_search(query: &str) -> Result<Vec<YtTrack>, String> {
     Ok(tracks)
 }
 
-pub fn yt_stream(id: &str) -> Result<String, String> {
+pub fn yt_stream(id: &str, data_dir: Option<&Path>) -> Result<String, String> {
     if !valid_yt_id(id) {
         return Err("Invalid YouTube ID".into());
     }
-    let bin = find_ytdlp().ok_or("yt-dlp not installed")?;
+    let bin = ensure_ytdlp(data_dir)?;
     let out = Command::new(bin)
         .args([
             "-f",

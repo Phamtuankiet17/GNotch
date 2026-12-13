@@ -1,0 +1,63 @@
+name: Build & Auto-Update Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-main
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Stamp auto-incrementing version
+        shell: pwsh
+        run: |
+          $ver = "0.1.$env:GITHUB_RUN_NUMBER"
+          echo "VER=$ver" >> $env:GITHUB_ENV
+          (Get-Content package.json -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$ver`"" | Set-Content package.json -NoNewline
+          (Get-Content src-tauri/tauri.conf.json -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$ver`"" | Set-Content src-tauri/tauri.conf.json -NoNewline
+          (Get-Content src-tauri/Cargo.toml -Raw) -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$ver`"" | Set-Content src-tauri/Cargo.toml -NoNewline
+          Write-Host "Building GNotch v$ver"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build installer & publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v${{ env.VER }}
+          releaseName: GNotch v${{ env.VER }}
+          releaseBody: |
+            Automated Windows build from `${{ github.sha }}`.
+            Download `GNotch_${{ env.VER }}_x64-setup.exe` to install — existing installations auto-update on launch.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

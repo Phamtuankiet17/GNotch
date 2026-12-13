@@ -40,7 +40,8 @@ const I18N = {
     sourcesLegend: 'Music sources (ad-free)',
     srcYoutube: 'YouTube (via yt-dlp)',
     srcLocal: 'Local music files',
-    quit: 'Quit Notch-Win',
+    quit: 'Quit GNotch',
+    speedTip: 'Playback speed (click / scroll / right-click = 1x)',
     empty: 'Empty',
     searching: 'Searching…',
     resultsCount: n => `${n} results`,
@@ -61,7 +62,11 @@ const I18N = {
     sourceErr: s => `${s} failed, trying another source…`,
     playFailed: "Couldn't play track, skipping…",
     ytReady: 'yt-dlp is ready (ad-free audio).',
-    ytMissing: 'yt-dlp not found. Run: winget install yt-dlp.yt-dlp',
+    ytMissing: 'yt-dlp will auto-download on first search.',
+    checkUpdate: 'Check for updates',
+    checkingUpdate: 'Checking…',
+    upToDate: 'You are on the latest version.',
+    updateErr: 'No release available yet.',
     localLabel: 'Local',
   },
   vi: {
@@ -97,7 +102,8 @@ const I18N = {
     sourcesLegend: 'Nguồn nhạc (không quảng cáo)',
     srcYoutube: 'YouTube (qua yt-dlp)',
     srcLocal: 'File nhạc trên máy',
-    quit: 'Thoát Notch-Win',
+    quit: 'Thoát GNotch',
+    speedTip: 'Tốc độ phát (bấm / lăn chuột / chuột phải = 1x)',
     empty: 'Trống',
     searching: 'Đang tìm…',
     resultsCount: n => `${n} kết quả`,
@@ -118,14 +124,18 @@ const I18N = {
     sourceErr: s => `Nguồn ${s} lỗi, đang thử nguồn khác…`,
     playFailed: 'Không phát được bài này, chuyển bài tiếp',
     ytReady: 'yt-dlp đã sẵn sàng (audio không quảng cáo).',
-    ytMissing: 'Chưa có yt-dlp. Chạy: winget install yt-dlp.yt-dlp',
+    ytMissing: 'yt-dlp sẽ tự động tải về ở lần tìm đầu tiên.',
+    checkUpdate: 'Kiểm tra cập nhật',
+    checkingUpdate: 'Đang kiểm tra…',
+    upToDate: 'Đang dùng phiên bản mới nhất.',
+    updateErr: 'Chưa có bản phát hành mới.',
     localLabel: 'Máy',
   },
 };
 
 const saved = store.get('settings', {});
 const settings = Object.assign(
-  { edge: 'left', topGap: 16, theme: 'system', lang: 'en', volume: 0.8 },
+  { edge: 'left', topGap: 16, theme: 'system', lang: 'en', volume: 0.8, rate: 1 },
   saved,
   { sources: Object.assign({ local: true, youtube: true, audius: true, archive: true }, saved.sources) },
 );
@@ -163,7 +173,7 @@ const BOUNDS = {
   mini:      [228, 174], // dock (54) + bridge (8) + hover mini-player (148x146) + shadow room
   tabs:      [136, 174], // dock (54) + bridge (8) + vertical 3-icon strip (54) + shadow room
   music:     [436, 530], // dock (54) + bridge (8) + music panel (354) + shadow room
-  settings:  [374, 444], // dock (54) + bridge (8) + settings panel (292) + shadow room
+  settings:  [374, 492], // dock (54) + bridge (8) + settings panel (292) + shadow room
 };
 
 let mode = 'collapsed';
@@ -665,12 +675,49 @@ $('#mini-next').onclick = () => { cancelCollapse(); next(); };
 $('#mini-prev').onclick = () => { cancelCollapse(); prev(); };
 $('#mini-art').onclick = () => setMode('music');
 $('#fav-btn').onclick = () => current() && toggleFav(current());
-audio.onplay = syncPlayIcons;
+audio.onplay = () => { applyRate(settings.rate, false); syncPlayIcons(); };
 audio.onpause = syncPlayIcons;
 audio.onended = next;
 audio.ontimeupdate = syncProgress;
-audio.onloadedmetadata = syncProgress;
+audio.onloadedmetadata = () => { applyRate(settings.rate, false); syncProgress(); };
 audio.ondurationchange = syncProgress;
+
+/* ---------- playback speed (0.5x – 2x) ---------- */
+const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+function applyRate(r, save = true) {
+  const rate = RATES.includes(r) ? r : 1;
+  settings.rate = rate;
+  audio.defaultPlaybackRate = rate;
+  audio.playbackRate = rate;
+  const label = `${rate}x`;
+  for (const b of [$('#rate-btn'), $('#mini-rate')]) {
+    b.textContent = label;
+    b.classList.toggle('fast', rate !== 1);
+  }
+  if (save) saveSettings();
+}
+
+for (const btn of [$('#rate-btn'), $('#mini-rate')]) {
+  btn.onclick = () => {
+    cancelCollapse();
+    const idx = RATES.indexOf(settings.rate);
+    applyRate(RATES[(idx + 1) % RATES.length]);
+  };
+  btn.oncontextmenu = e => {
+    e.preventDefault();
+    cancelCollapse();
+    applyRate(1);
+  };
+  btn.addEventListener('wheel', e => {
+    e.preventDefault();
+    cancelCollapse();
+    const idx = RATES.indexOf(settings.rate);
+    const nextIdx = Math.max(0, Math.min(RATES.length - 1, idx + (e.deltaY < 0 ? 1 : -1)));
+    applyRate(RATES[nextIdx]);
+  }, { passive: false });
+}
+applyRate(settings.rate, false);
 
 for (const slider of [$('#seek'), $('#mini-seek')]) {
   slider.addEventListener('pointerdown', () => { seeking = true; cancelCollapse(); });
@@ -749,6 +796,18 @@ document.querySelectorAll('[data-src]').forEach(cb => {
   cb.checked = !!settings.sources[cb.dataset.src];
   cb.onchange = () => { settings.sources[cb.dataset.src] = cb.checked; saveSettings(); };
 });
+invoke('app_version').then(v => ($('#app-ver').textContent = `v${v}`)).catch(() => {});
+$('#check-update').onclick = async () => {
+  const msg = $('#update-msg');
+  msg.hidden = false;
+  msg.textContent = tr('checkingUpdate');
+  try {
+    const res = await invoke('check_update');
+    msg.textContent = res === 'up_to_date' ? tr('upToDate') : `v${res}`;
+  } catch {
+    msg.textContent = tr('updateErr');
+  }
+};
 invoke('plugin:autostart|is_enabled').then(v => ($('#set-autostart').checked = v)).catch(() => {});
 $('#set-autostart').onchange = e => invoke(e.target.checked ? 'plugin:autostart|enable' : 'plugin:autostart|disable');
 $('#quit').onclick = () => invoke('quit');
