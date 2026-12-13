@@ -46,7 +46,7 @@
         "https://github.com/Phamtuankiet17/GNotch/releases/latest/download/latest.json"
       ],
       "windows": {
-        "installMode": "passive"
+        "installMode": "quiet"
       }
     }
   }

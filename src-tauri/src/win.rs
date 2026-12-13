@@ -264,6 +264,46 @@ pub fn activate(hwnd: isize) {
     }
 }
 
+unsafe fn is_frontmost_normal_window(target: HWND, self_hwnd: HWND) -> bool {
+    if IsIconic(target).as_bool() || !IsWindowVisible(target).as_bool() {
+        return false;
+    }
+    let mut cur = GetTopWindow(None).unwrap_or_default();
+    while !cur.is_invalid() {
+        if cur == target {
+            return true;
+        }
+        if cur != self_hwnd && IsWindowVisible(cur).as_bool() {
+            let ex = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
+            let is_topmost = (ex & WS_EX_TOPMOST.0) != 0;
+            let is_tool = (ex & WS_EX_TOOLWINDOW.0) != 0;
+            let has_owner = GetWindow(cur, GW_OWNER).map(|h| !h.is_invalid()).unwrap_or(false);
+            if !is_topmost && !is_tool && !has_owner && !IsIconic(cur).as_bool() {
+                let mut cloaked: u32 = 0;
+                let _ = DwmGetWindowAttribute(cur, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+                if cloaked == 0 && GetWindowTextLengthW(cur) > 0 {
+                    return false;
+                }
+            }
+        }
+        cur = GetWindow(cur, GW_HWNDNEXT).unwrap_or_default();
+    }
+    false
+}
+
+/// 1st click: restore/bring window to front. 2nd click while already frontmost: minimize it.
+pub fn toggle_window(hwnd: isize, self_hwnd: isize) {
+    let h = HWND(hwnd as *mut c_void);
+    let me = HWND(self_hwnd as *mut c_void);
+    unsafe {
+        if is_frontmost_normal_window(h, me) {
+            let _ = ShowWindow(h, SW_MINIMIZE);
+        } else {
+            activate(hwnd);
+        }
+    }
+}
+
 /// Strip noisy Chromium accessibility suffixes like " - Memory usage - 245 MB".
 fn clean_tab_title(raw: &str) -> String {
     let mut s = raw.trim();

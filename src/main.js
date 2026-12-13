@@ -661,7 +661,7 @@ function trackItem(t, list, i) {
   const thumb = t.cover ? el('img', { className: 'thumb', src: t.cover, loading: 'lazy' }) : avatar(t.title);
   const li = el('li', {}, thumb,
     el('div', { className: 'txt' }, el('div', { className: 't', textContent: t.title }),
-      el('div', { className: 'a' }, el('span', { className: 'badge', textContent: sourceLabel(t.source) }), ' ', t.artist || '')),
+      el('div', { className: 'a', textContent: t.artist || '' })),
     acts);
   if (current()?.id === t.id) li.classList.add('playing');
   li.onclick = () => (view === 'queue' ? playAt(i) : playList(list, i));
@@ -840,7 +840,7 @@ function syncPlayIcons() {
 function renderNow() {
   const t = current();
   $('#np-title').textContent = t?.title || tr('notPlaying');
-  $('#np-artist').textContent = t ? `${t.artist || ''} · ${sourceLabel(t.source)}` : '';
+  $('#np-artist').textContent = t?.artist || '';
   $('#cover').src = t?.cover || '';
   $('#mini-cover').src = t?.cover || '';
   $('#mini-art').classList.toggle('has-cover', Boolean(t?.cover));

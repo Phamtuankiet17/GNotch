@@ -62,9 +62,10 @@ fn list_windows() -> Vec<win::WinInfo> {
 
 #[tauri::command]
 fn activate_window(window: WebviewWindow, hwnd: isize) {
-    win::activate(hwnd);
-    if let Ok(self_hwnd) = window.hwnd() {
-        win::keep_on_top(self_hwnd.0 as isize);
+    let self_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    win::toggle_window(hwnd, self_hwnd);
+    if self_hwnd != 0 {
+        win::keep_on_top(self_hwnd);
     }
 }
 
@@ -242,14 +243,19 @@ fn main() {
                 if !is_dev_target {
                     let handle = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
-                        let _ = tauri::async_runtime::spawn_blocking(|| {
-                            std::thread::sleep(std::time::Duration::from_secs(6));
-                        })
-                        .await;
-                        if let Ok(updater) = handle.updater() {
-                            if let Ok(Some(update)) = updater.check().await {
-                                if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
-                                    handle.restart();
+                        let mut wait_secs = 6u64;
+                        loop {
+                            let secs = wait_secs;
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                std::thread::sleep(std::time::Duration::from_secs(secs));
+                            })
+                            .await;
+                            wait_secs = 600; // re-check silently every 10 minutes while running
+                            if let Ok(updater) = handle.updater() {
+                                if let Ok(Some(update)) = updater.check().await {
+                                    if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                                        handle.restart();
+                                    }
                                 }
                             }
                         }
