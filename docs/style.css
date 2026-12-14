@@ -137,14 +137,18 @@ h1 {
   overflow: hidden;
   border: 1px solid var(--border-hi);
   background:
-    radial-gradient(ellipse 68% 55% at 74% 26%, rgba(255, 255, 255, 0.065) 0%, transparent 68%),
-    linear-gradient(145deg, #0d0d0f 0%, #18181b 54%, #101012 100%);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.48);
+    radial-gradient(ellipse 68% 54% at 72% 28%, rgba(88, 128, 255, 0.28) 0%, transparent 68%),
+    radial-gradient(ellipse 62% 50% at 24% 68%, rgba(139, 92, 246, 0.24) 0%, transparent 66%),
+    radial-gradient(ellipse 50% 42% at 84% 78%, rgba(34, 211, 238, 0.18) 0%, transparent 64%),
+    radial-gradient(ellipse 80% 70% at 15% 15%, rgba(255, 255, 255, 0.06) 0%, transparent 60%),
+    linear-gradient(145deg, #0b0e16 0%, #111624 52%, #0c101a 100%);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
 }
 .desk.light-mode {
   background:
-    radial-gradient(ellipse 68% 55% at 74% 26%, rgba(255, 255, 255, 0.65) 0%, transparent 68%),
-    linear-gradient(145deg, #dcdee2 0%, #eceef1 55%, #dfe1e6 100%);
+    radial-gradient(ellipse 70% 58% at 75% 28%, rgba(56, 189, 248, 0.28) 0%, transparent 66%),
+    radial-gradient(ellipse 62% 52% at 24% 72%, rgba(167, 139, 250, 0.22) 0%, transparent 64%),
+    linear-gradient(145deg, #dce5f2 0%, #eef2f8 55%, #dfe7f4 100%);
   --d-dock-bg: rgba(249, 249, 251, 0.94);
   --d-glass-bg: rgba(246, 246, 248, 0.92);
   --d-fg: #141518;
@@ -153,9 +157,10 @@ h1 {
   --d-accent: #18191d;
   --d-accent-fg: #ffffff;
 }
-.desk-glow { position: absolute; border-radius: 50%; filter: blur(48px); pointer-events: none; }
-.desk-glow.a { width: 180px; height: 180px; left: -24px; top: 28px; background: rgba(255, 255, 255, 0.045); }
-.desk-glow.b { width: 180px; height: 180px; right: 20px; bottom: 40px; background: rgba(255, 255, 255, 0.035); }
+.desk-glow { position: absolute; border-radius: 50%; filter: blur(44px); pointer-events: none; }
+.desk-glow.a { width: 220px; height: 220px; left: -24px; top: 28px; background: rgba(99, 138, 255, 0.22); }
+.desk-glow.b { width: 200px; height: 200px; left: 130px; top: 150px; background: rgba(168, 85, 247, 0.18); }
+.desk-glow.c { width: 190px; height: 190px; right: 20px; top: 40px; background: rgba(56, 189, 248, 0.16); }
 @keyframes nudgeLeft {
   0%, 100% { transform: translateX(0); }
   50% { transform: translateX(-6px); }
