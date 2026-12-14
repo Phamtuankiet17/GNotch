@@ -5,7 +5,8 @@ const ytUrlCache = new Map(); // ytid -> { url, exp }
 const ytInFlight = new Map(); // ytid -> Promise<string>
 
 async function getJson(url) {
-  const r = await fetch(url);
+  // Timeout so one slow/blocked source can't freeze search on weak networks.
+  const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -13,7 +14,9 @@ async function getJson(url) {
 async function audiusBase() {
   if (!audiusHost) {
     const { data } = await getJson('https://api.audius.co');
-    audiusHost = data[Math.floor(Math.random() * data.length)];
+    const hosts = (Array.isArray(data) ? data : []).filter(u => typeof u === 'string' && u.startsWith('https://'));
+    if (!hosts.length) throw new Error('No Audius host available');
+    audiusHost = hosts[Math.floor(Math.random() * hosts.length)];
   }
   return audiusHost;
 }
@@ -57,14 +60,19 @@ const Sources = {
     label: 'Audius', ads: false,
     async search(q) {
       const b = await audiusBase();
-      const { data } = await getJson(`${b}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=${APP_NAME}`);
-      return (data || []).slice(0, 15).map(t => ({
-        id: 'audius:' + t.id, source: 'audius', title: t.title, artist: t.user?.name || '',
-        cover: t.artwork?.['150x150'] || '', aid: t.id,
-      }));
+      try {
+        const { data } = await getJson(`${b}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=${APP_NAME}`);
+        return (data || []).slice(0, 15).map(t => ({
+          id: 'audius:' + t.id, source: 'audius', title: t.title, artist: t.user?.name || '',
+          cover: t.artwork?.['150x150'] || '', aid: t.id,
+        }));
+      } catch (e) {
+        audiusHost = null; // rotate off dead node on next attempt
+        throw e;
+      }
     },
     async url(t) {
-      const raw = `${await audiusBase()}/v1/tracks/${t.aid}/stream?app_name=${APP_NAME}`;
+      const raw = `${await audiusBase()}/v1/tracks/${encodeURIComponent(t.aid)}/stream?app_name=${APP_NAME}`;
       return window.__TAURI__.core.invoke('proxy_audio_url', { url: raw });
     },
   },
@@ -73,17 +81,19 @@ const Sources = {
     async search(q) {
       const query = encodeURIComponent(`(${q}) AND mediatype:audio AND (collection:audio_music OR collection:etree OR subject:music)`);
       const j = await getJson(`https://archive.org/advancedsearch.php?q=${query}&fl[]=identifier&fl[]=title&fl[]=creator&rows=10&output=json`);
-      return j.response.docs.map(d => ({
+      return (j.response?.docs || []).map(d => ({
         id: 'archive:' + d.identifier, source: 'archive',
         title: [].concat(d.title || d.identifier)[0], artist: [].concat(d.creator || '')[0],
-        cover: `https://archive.org/services/img/${d.identifier}`, ident: d.identifier,
+        cover: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`, ident: d.identifier,
       }));
     },
     async url(t) {
-      const j = await getJson(`https://archive.org/metadata/${t.ident}`);
-      const f = j.files.find(f => /\.mp3$/i.test(f.name)) || j.files.find(f => /\.(ogg|m4a|flac)$/i.test(f.name));
+      const id = encodeURIComponent(t.ident);
+      const j = await getJson(`https://archive.org/metadata/${id}`);
+      const files = Array.isArray(j.files) ? j.files : [];
+      const f = files.find(f => /\.mp3$/i.test(f.name)) || files.find(f => /\.(ogg|m4a|flac)$/i.test(f.name));
       if (!f) throw new Error('No audio file found');
-      const raw = `https://archive.org/download/${t.ident}/${f.name.split('/').map(encodeURIComponent).join('/')}`;
+      const raw = `https://archive.org/download/${id}/${f.name.split('/').map(encodeURIComponent).join('/')}`;
       return window.__TAURI__.core.invoke('proxy_audio_url', { url: raw });
     },
   },

@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::path::Path;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 use tauri_plugin_updater::UpdaterExt;
 
 #[tauri::command]
@@ -25,13 +25,18 @@ fn set_bounds(
     let s = m.scale_factor();
     let wa = m.work_area();
     let work_h = wa.size.height as f64 / s;
-    let lh = height.min((work_h - 16.0).max(80.0));
-    let clamped_top = top_gap.clamp(0.0, (work_h - lh).max(0.0));
-    let (pw, ph) = ((width * s).round() as i32, (lh * s).round() as i32);
+    let safe_w = if width.is_finite() { width.clamp(16.0, 900.0) } else { 74.0 };
+    let safe_h = if height.is_finite() { height.max(40.0) } else { 174.0 };
+    let safe_top = if top_gap.is_finite() { top_gap } else { 16.0 };
+    let lh = safe_h.min((work_h - 16.0).max(80.0));
+    let clamped_top = safe_top.clamp(0.0, (work_h - lh).max(0.0));
+    let (pw, ph) = ((safe_w * s).round() as i32, (lh * s).round() as i32);
     let x = if right { wa.position.x + wa.size.width as i32 - pw } else { wa.position.x };
     let y = wa.position.y + (clamped_top * s).round() as i32;
-    window.set_size(PhysicalSize::new(pw as u32, ph as u32)).map_err(|e| e.to_string())?;
+    // Move first, then size: on mixed-DPI setups moving across monitors triggers a DPI rescale
+    // that would otherwise overwrite the size we just set.
     window.set_position(PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
+    window.set_size(PhysicalSize::new(pw as u32, ph as u32)).map_err(|e| e.to_string())?;
     window.show().map_err(|e| e.to_string())?;
     if let Ok(hwnd) = window.hwnd() {
         win::keep_on_top(hwnd.0 as isize);
@@ -50,7 +55,8 @@ fn set_y(window: WebviewWindow, top_gap: f64) -> Result<f64, String> {
     let pos = window.outer_position().map_err(|e| e.to_string())?;
     let sz = window.outer_size().map_err(|e| e.to_string())?;
     let max_top = ((wa.size.height as f64 - sz.height as f64) / s).max(0.0);
-    let clamped = top_gap.clamp(0.0, max_top);
+    let safe_top = if top_gap.is_finite() { top_gap } else { 16.0 };
+    let clamped = safe_top.clamp(0.0, max_top);
     let y = wa.position.y + (clamped * s).round() as i32;
     window.set_position(PhysicalPosition::new(pos.x, y)).map_err(|e| e.to_string())?;
     Ok(clamped)
@@ -86,9 +92,27 @@ async fn select_browser_tab(window: WebviewWindow, hwnd: isize, index: usize) {
 }
 
 #[tauri::command]
-fn launch(path: String) -> Result<(), String> {
-    // explorer handles .exe and .lnk the same way a double-click does
-    std::process::Command::new("explorer").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
+fn get_display_status() -> Option<win::DisplayStatus> {
+    // None on transient failures (e.g. mid hot-plug) so the UI keeps its last known state.
+    win::display_status()
+}
+
+#[tauri::command]
+fn set_display_mode(mode: String) -> Result<(), String> {
+    let flag = match mode.as_str() {
+        "internal" => "/internal",
+        "external" => "/external",
+        "extend" => "/extend",
+        "clone" => "/clone",
+        _ => return Err("Invalid display mode".into()),
+    };
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let exe = std::path::PathBuf::from(sys_root).join(r"System32\DisplaySwitch.exe");
+    std::process::Command::new(exe)
+        .arg(flag)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to switch display: {e}"))
 }
 
 #[tauri::command]
@@ -102,16 +126,21 @@ struct LocalTrack {
     name: String,
 }
 
-fn walk(dir: &Path, depth: u8, q: &str, out: &mut Vec<LocalTrack>) {
+fn walk(dir: &Path, depth: u8, q: &str, out: &mut Vec<LocalTrack>, visited: &mut usize) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
-        if out.len() >= 50 {
+        if out.len() >= 50 || *visited >= 2000 {
             return;
         }
+        *visited += 1;
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
         let p = e.path();
-        if p.is_dir() {
+        if ft.is_dir() {
             if depth > 0 {
-                walk(&p, depth - 1, q, out);
+                walk(&p, depth - 1, q, out, visited);
             }
             continue;
         }
@@ -126,14 +155,29 @@ fn walk(dir: &Path, depth: u8, q: &str, out: &mut Vec<LocalTrack>) {
     }
 }
 
-/// shortcut: rescans the Music folder on every search; add an index if libraries get huge.
+/// Cap untrusted search text so a huge paste can't bloat requests or process args.
+fn clamp_query(q: &str) -> String {
+    q.trim().chars().take(200).collect()
+}
+
+/// shortcut: rescans the Music folder on every search (capped at 2000 entries, off the UI thread).
 #[tauri::command]
-fn search_local(app: AppHandle, query: String) -> Vec<LocalTrack> {
-    let mut out = Vec::new();
-    if let Ok(dir) = app.path().audio_dir() {
-        walk(&dir, 4, &query.to_lowercase(), &mut out);
+async fn search_local(app: AppHandle, query: String) -> Vec<LocalTrack> {
+    let q = clamp_query(&query).to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
     }
-    out
+    let Ok(dir) = app.path().audio_dir() else {
+        return Vec::new();
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut visited = 0usize;
+        walk(&dir, 4, &q, &mut out, &mut visited);
+        out
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -159,6 +203,10 @@ async fn yt_available(app: AppHandle) -> bool {
 #[tauri::command]
 async fn yt_search(app: AppHandle, query: String) -> Result<Vec<media::YtTrack>, String> {
     let dir = app.path().app_data_dir().ok();
+    let query = clamp_query(&query);
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
     tauri::async_runtime::spawn_blocking(move || media::yt_search(&query, dir.as_deref()))
         .await
         .map_err(|e| e.to_string())?
@@ -171,15 +219,12 @@ async fn yt_stream(app: AppHandle, id: String, force_ytdlp: Option<bool>) -> Res
     let url = tauri::async_runtime::spawn_blocking(move || media::yt_stream(&id, dir.as_deref(), force))
         .await
         .map_err(|e| e.to_string())??;
-    Ok(proxy::register(url))
+    proxy::register(url)
 }
 
 #[tauri::command]
 fn proxy_audio_url(url: String) -> Result<String, String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("Invalid audio URL".into());
-    }
-    Ok(proxy::register(url))
+    proxy::register(url)
 }
 
 #[tauri::command]
@@ -206,7 +251,6 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             set_bounds,
@@ -215,7 +259,8 @@ fn main() {
             activate_window,
             list_browser_tabs,
             select_browser_tab,
-            launch,
+            get_display_status,
+            set_display_mode,
             search_local,
             system_media_info,
             system_media_cmd,
@@ -301,13 +346,61 @@ fn main() {
                         }
                     }
                 });
-                std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(1000));
-                    win::keep_on_top(self_hwnd);
+                let app_ev = app.handle().clone();
+                std::thread::spawn(move || {
+                    let mut last_disp: Option<(bool, String)> = None;
+                    let mut tick: u8 = 0;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                        win::keep_on_top(self_hwnd);
+                        tick = tick.wrapping_add(1);
+                        if tick % 2 == 0 {
+                            if let Some(st) = win::display_status() {
+                                let key = (st.connected >= 2, st.mode.clone());
+                                if last_disp.as_ref() != Some(&key) {
+                                    last_disp = Some(key);
+                                    let _ = app_ev.emit("display-changed", &st);
+                                }
+                            }
+                        }
+                    }
                 });
             }
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running GNotch");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_query_trims_and_caps_unicode() {
+        assert_eq!(clamp_query("  sơn tùng  "), "sơn tùng");
+        assert_eq!(clamp_query("   "), "");
+        let huge = "á".repeat(500);
+        assert_eq!(clamp_query(&huge).chars().count(), 200);
+    }
+
+    #[test]
+    fn walk_filters_audio_and_handles_missing_dir() {
+        let mut out = Vec::new();
+        let mut visited = 0;
+        walk(Path::new(r"C:\nonexistent_gnotch_test_dir_12345"), 4, "x", &mut out, &mut visited);
+        assert!(out.is_empty());
+
+        let tmp = std::env::temp_dir().join("gnotch_walk_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("Chill Song.mp3"), b"").unwrap();
+        std::fs::write(tmp.join("Chill Note.txt"), b"").unwrap();
+        std::fs::write(tmp.join("Other.flac"), b"").unwrap();
+
+        walk(&tmp, 2, "chill", &mut out, &mut visited);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "Chill Song");
+    }
 }

@@ -1,11 +1,17 @@
 // Win32 helpers: list/activate top-level windows with icons, detect fullscreen apps.
 use base64::Engine;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 use windows::core::{PCWSTR, PWSTR, VARIANT};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, TRUE, WPARAM};
+use windows::Win32::Devices::Display::{
+    GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTEND,
+    DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID, DISPLAYCONFIG_TOPOLOGY_INTERNAL,
+    QDC_ALL_PATHS, QDC_DATABASE_CURRENT,
+};
+use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_SUCCESS, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
@@ -423,5 +429,109 @@ pub fn keep_on_top(hwnd: isize) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+    }
+}
+
+#[derive(Serialize, Clone)]
+pub struct DisplayStatus {
+    pub connected: usize,
+    pub mode: String,
+}
+
+/// Count physically connected monitors (even if disabled in "Screen 1 only" mode)
+/// and read the current Windows display topology.
+pub fn display_status() -> Option<DisplayStatus> {
+    unsafe {
+        let mut n_paths = 0u32;
+        let mut n_modes = 0u32;
+        if GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut n_paths, &mut n_modes) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+        if QueryDisplayConfig(
+            QDC_ALL_PATHS,
+            &mut n_paths,
+            paths.as_mut_ptr(),
+            &mut n_modes,
+            modes.as_mut_ptr(),
+            None,
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+        let mut targets: HashSet<(i32, u32, u32)> = HashSet::new();
+        for p in &paths[..n_paths as usize] {
+            if p.targetInfo.targetAvailable.as_bool() {
+                targets.insert((
+                    p.targetInfo.adapterId.HighPart,
+                    p.targetInfo.adapterId.LowPart,
+                    p.targetInfo.id,
+                ));
+            }
+        }
+        if targets.is_empty() {
+            return None;
+        }
+
+        let mut mode = String::new();
+        let mut c_paths = 0u32;
+        let mut c_modes = 0u32;
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut c_paths, &mut c_modes)
+            == ERROR_SUCCESS
+        {
+            let mut cp = vec![DISPLAYCONFIG_PATH_INFO::default(); c_paths as usize];
+            let mut cm = vec![DISPLAYCONFIG_MODE_INFO::default(); c_modes as usize];
+            let mut topo = DISPLAYCONFIG_TOPOLOGY_ID::default();
+            if QueryDisplayConfig(
+                QDC_DATABASE_CURRENT,
+                &mut c_paths,
+                cp.as_mut_ptr(),
+                &mut c_modes,
+                cm.as_mut_ptr(),
+                Some(&mut topo),
+            ) == ERROR_SUCCESS
+            {
+                mode = match topo {
+                    DISPLAYCONFIG_TOPOLOGY_INTERNAL => "internal",
+                    DISPLAYCONFIG_TOPOLOGY_EXTERNAL => "external",
+                    DISPLAYCONFIG_TOPOLOGY_EXTEND => "extend",
+                    DISPLAYCONFIG_TOPOLOGY_CLONE => "clone",
+                    _ => "",
+                }
+                .to_string();
+            }
+        }
+
+        Some(DisplayStatus { connected: targets.len(), mode })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_title_cleanup() {
+        assert_eq!(clean_tab_title("YouTube - Memory usage - 245 MB"), "YouTube");
+        assert_eq!(clean_tab_title("  Gmail - High memory usage - 1.2 GB "), "Gmail");
+        assert_eq!(clean_tab_title("GitHub"), "GitHub");
+        assert_eq!(clean_tab_title(""), "");
+    }
+
+    #[test]
+    fn browser_detection() {
+        assert!(is_browser_exe("chrome"));
+        assert!(is_browser_exe("MSEdge"));
+        assert!(!is_browser_exe("discord"));
+        assert!(!is_browser_exe(""));
+    }
+
+    #[test]
+    fn display_status_reports_at_least_one_monitor() {
+        if let Some(st) = display_status() {
+            assert!(st.connected >= 1);
+            assert!(["", "internal", "external", "extend", "clone"].contains(&st.mode.as_str()));
+        }
     }
 }

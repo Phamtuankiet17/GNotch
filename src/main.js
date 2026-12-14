@@ -11,7 +11,12 @@ const I18N = {
     handleTip: 'Drag up/down to reposition • Hover to open',
     btnMusic: 'Search & play music',
     btnTabs: 'Hover to switch open apps',
+    btnDisplay: 'Switch display (Screen 1 / Screen 2 / Extend)',
     btnSettings: 'Settings',
+    dispInternal: 'Screen 1 only',
+    dispExternal: 'Screen 2 only',
+    dispExtend: 'Extend (2 screens)',
+    dispClone: 'Duplicate (2 screens)',
     searchPlaceholder: 'Search songs…',
     searchBtn: 'Search',
     tabResults: 'Results',
@@ -73,7 +78,12 @@ const I18N = {
     handleTip: 'Kéo lên/xuống để chỉnh vị trí • Giữ chuột để mở',
     btnMusic: 'Tìm & phát nhạc',
     btnTabs: 'Di chuột để xem các tab đang mở',
+    btnDisplay: 'Chuyển hiển thị màn hình (Màn 1 / Màn 2 / 2 màn)',
     btnSettings: 'Cài đặt',
+    dispInternal: 'Chỉ màn hình 1',
+    dispExternal: 'Chỉ màn hình 2',
+    dispExtend: 'Mở rộng (2 màn hình)',
+    dispClone: 'Nhân bản (2 màn hình)',
     searchPlaceholder: 'Tìm bài hát…',
     searchBtn: 'Tìm',
     tabResults: 'Kết quả',
@@ -139,6 +149,9 @@ const settings = Object.assign(
   saved,
   { sources: Object.assign({ local: true, youtube: true, audius: true, archive: true }, saved.sources) },
 );
+if (!Number.isFinite(settings.topGap)) settings.topGap = 16;
+if (!Number.isFinite(settings.volume)) settings.volume = 0.8;
+settings.volume = Math.min(1, Math.max(0, settings.volume));
 // Migrate earlier installs where YouTube defaulted to off.
 if (!settings.ytDefaultV2) {
   settings.sources.youtube = true;
@@ -166,16 +179,22 @@ function applyLang() {
 }
 
 /* ---------- notch modes, smooth transitions & auto-hide ---------- */
-// Logical window bounds per mode; anchored at edge & settings.topGap.
-const BOUNDS = {
-  collapsed:   [26, 160],  // gray pull-tab (10-13x146) + unclipped pull-out shadow room
-  dock:        [74, 174],  // dock (54x146) + soft glass shadow room
-  mini:        [228, 174], // dock (54) + bridge (8) + hover mini-player (148x146) + shadow room
-  tabs:        [136, 174], // dock (54) + bridge (8) + vertical 3-icon strip (54) + shadow room
-  tabsBrowser: [196, 174], // tabs + bridge (6) + compact icon-only browser rail (54x146) + shadow room
-  music:       [436, 530], // dock (54) + bridge (8) + music panel (354) + shadow room
-  settings:    [374, 492], // dock (54) + bridge (8) + settings panel (292) + shadow room
-};
+// Logical window bounds per mode; dock height adapts to 3 buttons (1 monitor) or 4 buttons (2+ monitors).
+let hasMultiDisplay = false;
+function boundsFor(m) {
+  const dockH = hasMultiDisplay ? 220 : 174;
+  switch (m) {
+    case 'collapsed':   return [26, hasMultiDisplay ? 206 : 160];
+    case 'dock':        return [74, dockH];
+    case 'mini':        return [228, dockH];
+    case 'tabs':        return [136, dockH];
+    case 'tabsBrowser': return [196, dockH];
+    case 'display':     return [136, 220];
+    case 'music':       return [436, 530];
+    case 'settings':    return [374, 492];
+    default:            return [74, dockH];
+  }
+}
 
 let mode = 'collapsed';
 let collapseTimer = null;
@@ -183,6 +202,7 @@ let closeAnimTimer = null;
 let handleHoverTimer = null;
 let musicHoverTimer = null;
 let tabHoverTimer = null;
+let displayHoverTimer = null;
 let sysMediaTimer = null;
 let hold = 0;
 let dragging = false;
@@ -200,6 +220,7 @@ function replayAnim(el, cls = 'anim-in') {
 function syncButtons() {
   $('#btn-music').classList.toggle('active', mode === 'music' || mode === 'mini');
   $('#btn-tabs').classList.toggle('active', mode === 'tabs');
+  $('#btn-display').classList.toggle('active', mode === 'display');
   $('#btn-settings').classList.toggle('active', mode === 'settings');
 }
 
@@ -212,16 +233,18 @@ function finishCollapse() {
   $('#slot-music').hidden = true;
   $('#slot-mini').hidden = true;
   $('#slot-tabs').hidden = true;
+  $('#slot-display').hidden = true;
   $('#slot-settings').hidden = true;
   handleEl.hidden = false;
   syncButtons();
-  const [w, h] = BOUNDS.collapsed;
+  const [w, h] = boundsFor('collapsed');
   invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
 }
 
 async function setMode(next, force = false) {
   clearTimeout(closeAnimTimer);
   shellEl.classList.remove('closing');
+  if (next === 'display' && !hasMultiDisplay) next = 'dock';
   if (next === mode && !force) return;
 
   const prev = mode;
@@ -236,7 +259,7 @@ async function setMode(next, force = false) {
   }
 
   mode = next;
-  const [w, h] = BOUNDS[next];
+  const [w, h] = boundsFor(next);
   await invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
 
   handleEl.hidden = true;
@@ -244,9 +267,13 @@ async function setMode(next, force = false) {
   $('#slot-music').hidden = next !== 'music';
   $('#slot-mini').hidden = next !== 'mini';
   $('#slot-tabs').hidden = next !== 'tabs';
+  $('#slot-display').hidden = next !== 'display';
   $('#slot-settings').hidden = next !== 'settings';
 
-  if (prev === 'collapsed') replayAnim(dockEl);
+  if (prev === 'collapsed') {
+    replayAnim(dockEl);
+    syncDisplayStatus();
+  }
   if (next === 'music') {
     replayAnim($('#slot-music .flyout'));
     startSysMediaPoll();
@@ -262,6 +289,10 @@ async function setMode(next, force = false) {
     hideBrowserTabs(false);
     replayAnim($('#slot-tabs .tabs-strip'));
     renderTabs();
+  } else if (next === 'display') {
+    hideBrowserTabs(false);
+    replayAnim($('#slot-display .display-strip'));
+    syncDisplayStatus();
   } else if (next === 'settings') {
     hideBrowserTabs(false);
     replayAnim($('#slot-settings .flyout'));
@@ -362,10 +393,15 @@ document.addEventListener('mouseover', e => {
 });
 root.addEventListener('mouseleave', () => scheduleCollapse(2000));
 
-// Square 1 (Music): hover pops out mini-player whenever a track is loaded (playing or paused); click toggles full search panel.
-$('#btn-music').addEventListener('mouseenter', () => {
+function clearDockHoverTimers() {
   clearTimeout(musicHoverTimer);
   clearTimeout(tabHoverTimer);
+  clearTimeout(displayHoverTimer);
+}
+
+// Square 1 (Music): hover pops out mini-player whenever a track is loaded (playing or paused); click toggles full search panel.
+$('#btn-music').addEventListener('mouseenter', () => {
+  clearDockHoverTimers();
   if (mode === 'music' || !current()) return;
   const delay = mode === 'dock' ? 25 : 100;
   musicHoverTimer = setTimeout(() => {
@@ -374,29 +410,86 @@ $('#btn-music').addEventListener('mouseenter', () => {
 });
 $('#btn-music').addEventListener('mouseleave', () => clearTimeout(musicHoverTimer));
 $('#btn-music').onclick = () => {
-  clearTimeout(musicHoverTimer);
-  clearTimeout(tabHoverTimer);
+  clearDockHoverTimers();
   setMode(mode === 'music' ? 'dock' : 'music');
 };
 
 // Square 2 (Open Tabs): hover pops out vertical icon-only strip level with dock.
 $('#btn-tabs').addEventListener('mouseenter', () => {
-  clearTimeout(musicHoverTimer);
-  clearTimeout(tabHoverTimer);
+  clearDockHoverTimers();
   const delay = mode === 'dock' ? 25 : 100;
   tabHoverTimer = setTimeout(() => setMode('tabs'), delay);
 });
 $('#btn-tabs').addEventListener('mouseleave', () => clearTimeout(tabHoverTimer));
 $('#btn-tabs').onclick = () => {
-  clearTimeout(musicHoverTimer);
-  clearTimeout(tabHoverTimer);
+  clearDockHoverTimers();
   setMode('tabs', true);
 };
 
-// Square 3 (Settings): click to toggle settings panel.
+// Square 3 (Display Switcher): shown only when 2+ physical monitors are connected.
+function applyDisplayStatus(st) {
+  if (!st) return;
+  const multi = st.connected >= 2;
+  const changed = multi !== hasMultiDisplay;
+  hasMultiDisplay = multi;
+  document.body.classList.toggle('has-multi-display', multi);
+  $('#btn-display').hidden = !multi;
+  document.querySelectorAll('.disp-btn').forEach(b => {
+    b.classList.toggle('active', Boolean(st.mode) && b.dataset.display === st.mode);
+  });
+  if (!multi && mode === 'display') {
+    setMode('dock', true);
+    return;
+  }
+  if (changed) {
+    mainRailCtrl.update();
+    browserRailCtrl.update();
+    const key = mode === 'tabs' && browserTabsOpen ? 'tabsBrowser' : mode;
+    const [w, h] = boundsFor(key);
+    invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() }).catch(() => {});
+  }
+}
+
+async function syncDisplayStatus() {
+  try {
+    applyDisplayStatus(await invoke('get_display_status'));
+  } catch { /* ignore */ }
+}
+
+if (window.__TAURI__.event?.listen) {
+  window.__TAURI__.event.listen('display-changed', e => applyDisplayStatus(e.payload));
+}
+
+$('#btn-display').addEventListener('mouseenter', () => {
+  clearDockHoverTimers();
+  if (!hasMultiDisplay) return;
+  const delay = mode === 'dock' ? 25 : 100;
+  displayHoverTimer = setTimeout(() => setMode('display'), delay);
+});
+$('#btn-display').addEventListener('mouseleave', () => clearTimeout(displayHoverTimer));
+$('#btn-display').onclick = () => {
+  clearDockHoverTimers();
+  if (hasMultiDisplay) setMode('display', true);
+};
+
+document.querySelectorAll('.disp-btn').forEach(btn => {
+  btn.onclick = async () => {
+    cancelCollapse();
+    const dm = btn.dataset.display;
+    document.querySelectorAll('.disp-btn').forEach(b => b.classList.toggle('active', b === btn));
+    await invoke('set_display_mode', { mode: dm }).catch(() => {});
+    // Re-anchor GNotch onto the newly active primary monitor and refresh active topology.
+    setTimeout(() => {
+      const [w, h] = boundsFor(mode === 'tabs' && browserTabsOpen ? 'tabsBrowser' : mode);
+      invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() }).catch(() => {});
+      syncDisplayStatus();
+    }, 900);
+  };
+});
+
+// Square 4 (Settings): click to toggle settings panel.
 $('#btn-settings').onclick = () => {
-  clearTimeout(musicHoverTimer);
-  clearTimeout(tabHoverTimer);
+  clearDockHoverTimers();
   setMode(mode === 'settings' ? 'dock' : 'settings');
 };
 
@@ -411,7 +504,26 @@ function el(tag, props = {}, ...kids) {
   e.append(...kids.filter(k => k != null));
   return e;
 }
-const avatar = name => el('div', { className: 'avatar', textContent: (name || '?')[0].toUpperCase() });
+const APP_LOGO = 'logo.png';
+function setImgWithFallback(img, src) {
+  const useLogo = () => {
+    img.onerror = null;
+    img.classList.add('logo-fallback');
+    img.src = APP_LOGO;
+  };
+  if (!src) {
+    useLogo();
+    return img;
+  }
+  img.classList.remove('logo-fallback');
+  img.onerror = useLogo;
+  img.src = src;
+  return img;
+}
+function makeCoverImg(src, cls = 'thumb', alt = '') {
+  const img = el('img', { className: cls, alt, loading: 'lazy' });
+  return setImgWithFallback(img, src);
+}
 
 /* ---------- vertical icon-only open tabs switcher (smooth spring wheel scroll) ---------- */
 const tabRail = $('#tab-icons');
@@ -448,6 +560,7 @@ function makeSmoothRail(railEl, hintEl) {
     if (!raf) raf = requestAnimationFrame(step);
   }, { passive: false });
   return {
+    update: updateHint,
     reset() {
       cancelAnimationFrame(raf);
       raf = 0; target = 0; pos = 0;
@@ -540,7 +653,7 @@ function hideBrowserTabs(resize = true) {
   browserTabsOpen = false;
   browserSlot.hidden = true;
   if (resize && mode === 'tabs') {
-    const [w, h] = BOUNDS.tabs;
+    const [w, h] = boundsFor('tabs');
     invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
   }
 }
@@ -559,7 +672,7 @@ async function showBrowserTabs(winInfo, btnEl) {
   tabRail.querySelectorAll('.tab-ico.expanded').forEach(b => b.classList.remove('expanded'));
   btnEl.classList.add('expanded');
 
-  const [w, h] = BOUNDS.tabsBrowser;
+  const [w, h] = boundsFor('tabsBrowser');
   await invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
   if (seq !== browserHoverSeq || mode !== 'tabs') return;
 
@@ -595,9 +708,7 @@ async function renderTabs() {
   }
   tabRail.replaceChildren(...wins.map((w, idx) => {
     const label = w.exe ? `${w.title} (${w.exe})` : w.title;
-    const inner = w.icon
-      ? el('img', { src: w.icon, alt: w.exe || w.title })
-      : el('span', { className: 'fallback', textContent: (w.exe || w.title || '?')[0].toUpperCase() });
+    const inner = setImgWithFallback(el('img', { alt: w.exe || w.title }), w.icon);
     const btn = el('button', { className: 'tab-ico', title: label }, inner);
     btn.onclick = () => {
       cancelCollapse();
@@ -641,10 +752,14 @@ function toggleFav(t) {
 function addToPlaylist(t) {
   hold++;
   const names = Object.keys(playlists);
-  const name = prompt(tr('promptPlaylist', names), names[0] || tr('defaultPlaylist'));
+  const raw = prompt(tr('promptPlaylist', names), names[0] || tr('defaultPlaylist'));
   hold--;
-  if (!name) return;
-  (playlists[name] ||= []).push(t);
+  const name = raw ? raw.trim() : '';
+  if (!name || ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf'].includes(name)) return;
+  if (!Object.prototype.hasOwnProperty.call(playlists, name) || !Array.isArray(playlists[name])) {
+    playlists[name] = [];
+  }
+  playlists[name].push(t);
   store.set('playlists', playlists);
   status(tr('addedTo', name));
 }
@@ -658,7 +773,7 @@ function trackItem(t, list, i) {
   if (view === 'queue') btn('✕', tr('removeQueue'), () => { queue.splice(i, 1); if (i < qi) qi--; saveQueue(); renderList(); });
   if (openList) btn('✕', tr('removePlaylist'), () => { playlists[openList].splice(i, 1); store.set('playlists', playlists); renderList(); });
 
-  const thumb = t.cover ? el('img', { className: 'thumb', src: t.cover, loading: 'lazy' }) : avatar(t.title);
+  const thumb = makeCoverImg(t.cover, 'thumb', t.title);
   const li = el('li', {}, thumb,
     el('div', { className: 'txt' }, el('div', { className: 't', textContent: t.title }),
       el('div', { className: 'a', textContent: t.artist || '' })),
@@ -681,7 +796,8 @@ function renderList() {
   if (view === 'playlists' && !openList) {
     const names = Object.keys(playlists);
     items = names.length ? names.map(n => {
-      const li = el('li', {}, avatar(n), el('div', { className: 'txt' },
+      const firstCover = playlists[n]?.find(t => t?.cover)?.cover || '';
+      const li = el('li', {}, makeCoverImg(firstCover, 'thumb', n), el('div', { className: 'txt' },
         el('div', { className: 't', textContent: n }), el('div', { className: 'a', textContent: tr('tracksCount', playlists[n].length) })));
       li.onclick = () => { openList = n; renderList(); };
       li.oncontextmenu = e => { e.preventDefault(); if (confirm(tr('deletePlaylist', n))) { delete playlists[n]; store.set('playlists', playlists); renderList(); } };
@@ -847,16 +963,16 @@ function renderNow() {
   const t = current();
   $('#np-title').textContent = t?.title || tr('notPlaying');
   $('#np-artist').textContent = t?.artist || '';
-  $('#cover').src = t?.cover || '';
-  $('#mini-cover').src = t?.cover || '';
-  $('#mini-art').classList.toggle('has-cover', Boolean(t?.cover));
+  setImgWithFallback($('#cover'), t?.cover);
+  setImgWithFallback($('#mini-cover'), t?.cover);
   $('#mini-art').title = t ? `${t.title}${t.artist ? ' — ' + t.artist : ''}` : tr('btnMusic');
   $('#fav-btn').textContent = t && isFav(t) ? '♥' : '♡';
   syncPlayIcons();
   syncProgress();
   if (t && 'mediaSession' in navigator) {
+    const art = t.cover || new URL(APP_LOGO, location.href).href;
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: t.title, artist: t.artist || '', artwork: t.cover ? [{ src: t.cover, sizes: '150x150' }] : [],
+      title: t.title, artist: t.artist || '', artwork: [{ src: art, sizes: '256x256' }],
     });
   }
 }
@@ -869,87 +985,11 @@ $('#mini-next').onclick = () => { cancelCollapse(); next(); };
 $('#mini-prev').onclick = () => { cancelCollapse(); prev(); };
 $('#mini-art').onclick = () => setMode('music');
 $('#fav-btn').onclick = () => current() && toggleFav(current());
-audio.onplay = () => { applyRate(settings.rate, false);
-
-/* ---------- sound enhancement (TikTok mastering, 3D Reverb, Bass, Vocal, Off) ---------- */
-const FX_LABELS = {
-  tiktok: 'TikTok ✨',
-  reverb: '3D Reverb',
-  bass: 'Bass',
-  vocal: 'Vocal',
-  off: 'Off',
-};
-
-function applyFx(mode, save = true) {
-  const m = AudioFX.ORDER.includes(mode) ? mode : 'tiktok';
-  settings.fx = m;
-  AudioFX.apply(m);
-  const btn = $('#fx-btn');
-  btn.textContent = FX_LABELS[m];
-  btn.classList.toggle('fast', m !== 'off');
-  $('#set-fx').value = m;
-  if (save) saveSettings();
-}
-
-$('#fx-btn').onclick = () => {
-  cancelCollapse();
-  AudioFX.ensure(audio);
-  const idx = AudioFX.ORDER.indexOf(settings.fx);
-  applyFx(AudioFX.ORDER[(idx + 1) % AudioFX.ORDER.length]);
-};
-$('#fx-btn').oncontextmenu = e => {
-  e.preventDefault();
-  cancelCollapse();
-  AudioFX.ensure(audio);
-  applyFx(settings.fx === 'off' ? 'tiktok' : 'off');
-};
-$('#set-fx').onchange = e => {
-  AudioFX.ensure(audio);
-  applyFx(e.target.value);
-};
-applyFx(settings.fx, false); syncPlayIcons(); };
+audio.onplay = () => { applyRate(settings.rate, false); syncPlayIcons(); };
 audio.onpause = syncPlayIcons;
 audio.onended = next;
 audio.ontimeupdate = syncProgress;
-audio.onloadedmetadata = () => { applyRate(settings.rate, false);
-
-/* ---------- sound enhancement (TikTok mastering, 3D Reverb, Bass, Vocal, Off) ---------- */
-const FX_LABELS = {
-  tiktok: 'TikTok ✨',
-  reverb: '3D Reverb',
-  bass: 'Bass',
-  vocal: 'Vocal',
-  off: 'Off',
-};
-
-function applyFx(mode, save = true) {
-  const m = AudioFX.ORDER.includes(mode) ? mode : 'tiktok';
-  settings.fx = m;
-  AudioFX.apply(m);
-  const btn = $('#fx-btn');
-  btn.textContent = FX_LABELS[m];
-  btn.classList.toggle('fast', m !== 'off');
-  $('#set-fx').value = m;
-  if (save) saveSettings();
-}
-
-$('#fx-btn').onclick = () => {
-  cancelCollapse();
-  AudioFX.ensure(audio);
-  const idx = AudioFX.ORDER.indexOf(settings.fx);
-  applyFx(AudioFX.ORDER[(idx + 1) % AudioFX.ORDER.length]);
-};
-$('#fx-btn').oncontextmenu = e => {
-  e.preventDefault();
-  cancelCollapse();
-  AudioFX.ensure(audio);
-  applyFx(settings.fx === 'off' ? 'tiktok' : 'off');
-};
-$('#set-fx').onchange = e => {
-  AudioFX.ensure(audio);
-  applyFx(e.target.value);
-};
-applyFx(settings.fx, false); syncProgress(); };
+audio.onloadedmetadata = () => { applyRate(settings.rate, false); syncProgress(); };
 audio.ondurationchange = syncProgress;
 
 /* ---------- playback speed (0.5x – 2x) ---------- */
@@ -1058,7 +1098,7 @@ $('#set-lang').onchange = e => {
 $('#set-edge').value = settings.edge;
 $('#set-edge').onchange = async e => {
   settings.edge = e.target.value; saveSettings(); applyLook();
-  const [w, h] = BOUNDS[mode];
+  const [w, h] = boundsFor(mode === 'tabs' && browserTabsOpen ? 'tabsBrowser' : mode);
   await invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
 };
 $('#set-theme').value = settings.theme;
@@ -1087,3 +1127,4 @@ $('#quit').onclick = () => invoke('quit');
 applyLook();
 applyLang();
 finishCollapse();
+syncDisplayStatus();

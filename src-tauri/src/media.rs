@@ -1,10 +1,11 @@
 // Windows SMTC (control Spotify/browsers playing on this PC) + optional YouTube via yt-dlp.
 use serde::Serialize;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
@@ -12,6 +13,59 @@ use windows::Media::Control::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Absolute path to Windows' built-in curl so a planted curl.exe elsewhere on PATH can't hijack it.
+fn curl() -> Command {
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut c = Command::new(PathBuf::from(sys_root).join(r"System32\curl.exe"));
+    c.args(["--proto", "=https", "--proto-redir", "=https"]);
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+/// Run a command, capturing stdout, but kill it if it hangs longer than `secs`.
+fn output_with_timeout(mut cmd: Command, secs: u64) -> Result<Vec<u8>, String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to start process: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("No stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = stdout.read_to_end(&mut v);
+        v
+    });
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(40)),
+            _ => {
+                // Kill the whole tree: yt-dlp.exe (PyInstaller) spawns a child that would keep
+                // the stdout pipe open, so killing only the parent still hangs.
+                let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+                let _ = Command::new(PathBuf::from(sys_root).join(r"System32\taskkill.exe"))
+                    .args(["/T", "/F", "/PID", &child.id().to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status();
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(reader); // don't block on a pipe a stray grandchild may still hold
+                return Err("Process timed out".into());
+            }
+        }
+    };
+    let out = reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err("Process failed".into());
+    }
+    Ok(out)
+}
 
 /* ---------- Windows SMTC (system media controller) ---------- */
 
@@ -130,20 +184,12 @@ fn dl_lock() -> &'static Mutex<()> {
 }
 
 pub fn find_ytdlp(data_dir: Option<&Path>) -> Option<PathBuf> {
+    // Only trust explicit absolute locations (never bare "yt-dlp" from CWD/untrusted PATH).
     if let Some(dir) = data_dir {
         let local_bin = dir.join("yt-dlp.exe");
         if local_bin.is_file() {
             return Some(local_bin);
         }
-    }
-    if Command::new("yt-dlp")
-        .arg("--version")
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-    {
-        return Some(PathBuf::from("yt-dlp"));
     }
     let mut candidates = Vec::new();
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -176,11 +222,10 @@ pub fn ensure_ytdlp(data_dir: Option<&Path>) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create app folder: {e}"))?;
     let dest = dir.join("yt-dlp.exe");
     let part = dir.join("yt-dlp.exe.part");
-    let status = Command::new("curl.exe")
-        .args(["-fsSL", "--retry", "2", "-o"])
+    let status = curl()
+        .args(["-fsSL", "--retry", "2", "--connect-timeout", "10", "--max-time", "180", "-o"])
         .arg(&part)
         .arg(YTDLP_URL)
-        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|e| format!("Failed to download yt-dlp: {e}"))?;
     if !status.success() {
@@ -229,7 +274,7 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
     })
     .to_string();
 
-    let mut child = Command::new("curl.exe")
+    let mut child = curl()
         .args([
             "-fsSL",
             "--max-time",
@@ -358,23 +403,19 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
 
     // Fallback: yt-dlp filtered search if YouTube Music API is unreachable.
     let bin = ensure_ytdlp(data_dir)?;
-    let out = Command::new(bin)
-        .args([
-            "--flat-playlist",
-            "--dump-json",
-            "--no-warnings",
-            "--skip-download",
-            "--no-playlist",
-            &format!("ytsearch12:{q} official audio"),
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Failed to run yt-dlp: {e}"))?;
-
-    if !out.status.success() {
-        return Err("YouTube search failed".into());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "--ignore-config",
+        "--flat-playlist",
+        "--dump-json",
+        "--no-warnings",
+        "--skip-download",
+        "--no-playlist",
+        "--",
+        &format!("ytsearch12:{q} official audio"),
+    ]);
+    let stdout = output_with_timeout(cmd, 30).map_err(|_| "YouTube search failed".to_string())?;
+    let text = String::from_utf8_lossy(&stdout);
     let mut tracks = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
@@ -441,9 +482,8 @@ pub fn warm_visitor_id() -> Option<String> {
             return Some(v.clone());
         }
     }
-    let out = Command::new("curl.exe")
+    let out = curl()
         .args(["-fsSL", "--max-time", "6", "-A", YT_VISION_UA, "https://www.youtube.com/sw.js_data"])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     if !out.status.success() {
@@ -486,7 +526,7 @@ fn yt_fast_stream(id: &str) -> Result<String, String> {
     })
     .to_string();
 
-    let mut child = Command::new("curl.exe")
+    let mut child = curl()
         .args([
             "-fsSL",
             "--max-time",
@@ -570,27 +610,72 @@ pub fn yt_stream(id: &str, data_dir: Option<&Path>, force_ytdlp: bool) -> Result
         }
     }
     let bin = ensure_ytdlp(data_dir)?;
-    let out = Command::new(bin)
-        .args([
-            "-f",
-            "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
-            "-g",
-            "--no-warnings",
-            "--no-playlist",
-            &format!("https://www.youtube.com/watch?v={id}"),
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Failed to run yt-dlp: {e}"))?;
-
-    if !out.status.success() {
-        return Err("Could not get audio stream from YouTube".into());
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "--ignore-config",
+        "-f",
+        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
+        "-g",
+        "--no-warnings",
+        "--no-playlist",
+        "--",
+        &format!("https://www.youtube.com/watch?v={id}"),
+    ]);
+    let stdout = output_with_timeout(cmd, 30)
+        .map_err(|_| "Could not get audio stream from YouTube".to_string())?;
+    let stdout = String::from_utf8_lossy(&stdout);
     let url = stdout
         .lines()
         .map(str::trim)
-        .find(|l| l.starts_with("https://") || l.starts_with("http://"))
+        .find(|l| l.starts_with("https://"))
         .ok_or("No audio URL returned")?;
     Ok(url.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yt_id_validation() {
+        assert!(valid_yt_id("dQw4w9WgXcQ"));
+        assert!(valid_yt_id("-abc_DEF123"));
+        for bad in ["", "abc def", "a&b=c", "../../etc", "x\"y", "aaaaaaaaaaaaaaaaa", "id;calc", "đây"] {
+            assert!(!valid_yt_id(bad), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn non_music_titles_are_filtered() {
+        assert!(is_non_music_title("Sơn Tùng M-TP REACTION video"));
+        assert!(is_non_music_title("Album review: Midnights"));
+        assert!(is_non_music_title("Hậu trường MV"));
+        assert!(!is_non_music_title("Chúng Ta Của Hiện Tại (Official Audio)"));
+        assert!(!is_non_music_title("Shape of You"));
+    }
+
+    #[test]
+    fn visitor_id_extraction() {
+        let raw = r#"[["x","CgtabcdefGHIJKLMNOPQRSTUV%3D%3D",1]]"#;
+        assert_eq!(extract_visitor_id(raw).as_deref(), Some("CgtabcdefGHIJKLMNOPQRSTUV%3D%3D"));
+        assert_eq!(extract_visitor_id(r#""Cg<script>""#), None);
+        assert_eq!(extract_visitor_id(""), None);
+    }
+
+    #[test]
+    fn timeout_kills_hanging_process() {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+        let t = Instant::now();
+        assert!(output_with_timeout(cmd, 1).is_err());
+        assert!(t.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn timeout_returns_output() {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "echo hello"]);
+        let out = output_with_timeout(cmd, 5).unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("hello"));
+    }
 }
