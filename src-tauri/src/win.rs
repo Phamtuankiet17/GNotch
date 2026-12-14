@@ -11,7 +11,10 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID, DISPLAYCONFIG_TOPOLOGY_INTERNAL,
     QDC_ALL_PATHS, QDC_DATABASE_CURRENT,
 };
-use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_SUCCESS, HWND, LPARAM, TRUE, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, BOOL, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS,
+    HANDLE, HWND, LPARAM, TRUE, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
@@ -22,7 +25,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, OpenProcess, QueryFullProcessImageNameW, ReleaseMutex, WaitForSingleObject,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElementArray,
@@ -582,9 +586,128 @@ pub fn launch_elevated(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+const SINGLE_INSTANCE_MUTEX: &str = r"Local\GNotch_SingleInstance_Mutex_v1";
+static INSTANCE_LOCK: Mutex<Option<isize>> = Mutex::new(None);
+
+fn try_acquire_named_mutex(name: &str, wait_ms: u32) -> Option<HANDLE> {
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        match CreateMutexW(None, true, PCWSTR(wide.as_ptr())) {
+            Ok(h) => {
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    return Some(h);
+                }
+                // Wait briefly in case the previous instance is exiting (e.g. auto-update restart).
+                let wait = WaitForSingleObject(h, wait_ms);
+                if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+                    Some(h)
+                } else {
+                    let _ = CloseHandle(h);
+                    None
+                }
+            }
+            Err(e) => {
+                // Another instance running under a different elevation level already owns this mutex.
+                if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                    None
+                } else {
+                    Some(HANDLE(std::ptr::null_mut()))
+                }
+            }
+        }
+    }
+}
+
+fn release_named_mutex(h: HANDLE) {
+    if !h.is_invalid() && !h.0.is_null() {
+        unsafe {
+            let _ = ReleaseMutex(h);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+/// Atomically claim GNotch's per-session Win32 single-instance mutex.
+/// Returns `false` if another GNotch process is already running (from any path or simultaneous launch).
+pub fn acquire_single_instance() -> bool {
+    let Ok(mut slot) = INSTANCE_LOCK.lock() else { return true };
+    if slot.is_some() {
+        return true;
+    }
+    if let Some(h) = try_acquire_named_mutex(SINGLE_INSTANCE_MUTEX, 1000) {
+        *slot = Some(h.0 as isize);
+        true
+    } else {
+        false
+    }
+}
+
+/// Release the single-instance mutex before clean exit or updater restart so the new process takes over immediately.
+pub fn release_single_instance() {
+    if let Ok(mut slot) = INSTANCE_LOCK.lock() {
+        if let Some(raw) = slot.take() {
+            release_named_mutex(HANDLE(raw as *mut c_void));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_instance_blocks_concurrent_launches() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Barrier,
+        };
+        let name = format!(r"Local\GNotch_Test_Race_{}", std::process::id());
+        let threads = 8;
+        let start_barrier = Arc::new(Barrier::new(threads));
+        let done_barrier = Arc::new(Barrier::new(threads));
+        let winners = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..threads {
+            let n = name.clone();
+            let sb = Arc::clone(&start_barrier);
+            let db = Arc::clone(&done_barrier);
+            let w = Arc::clone(&winners);
+            handles.push(std::thread::spawn(move || {
+                sb.wait();
+                let lock = try_acquire_named_mutex(&n, 80);
+                if lock.is_some() {
+                    w.fetch_add(1, Ordering::SeqCst);
+                }
+                // Keep lock held until all racing threads finish their attempt.
+                db.wait();
+                if let Some(h) = lock {
+                    release_named_mutex(h);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(winners.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn single_instance_allows_handoff_on_restart() {
+        let name = format!(r"Local\GNotch_Test_Handoff_{}", std::process::id());
+        let first = try_acquire_named_mutex(&name, 50).expect("first acquires");
+        let n2 = name.clone();
+        let t = std::thread::spawn(move || {
+            let second = try_acquire_named_mutex(&n2, 1000);
+            let acquired = second.is_some();
+            if let Some(h) = second {
+                release_named_mutex(h);
+            }
+            acquired
+        });
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        release_named_mutex(first);
+        assert!(t.join().unwrap(), "restarted instance must acquire once previous exits");
+    }
 
     #[test]
     fn tab_title_cleanup() {

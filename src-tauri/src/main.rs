@@ -131,6 +131,7 @@ fn set_display_mode(mode: String) -> Result<(), String> {
 
 #[tauri::command]
 fn quit(app: AppHandle) {
+    win::release_single_instance();
     app.exit(0)
 }
 
@@ -263,6 +264,7 @@ async fn check_update(app: AppHandle) -> Result<String, String> {
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|e| e.to_string())?;
+    win::release_single_instance();
     app.restart();
 }
 
@@ -312,6 +314,9 @@ fn dir_size_bytes(dir: &Path) -> u64 {
 }
 
 fn main() {
+    if !win::acquire_single_instance() {
+        return;
+    }
     prune_webview_bloat();
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -380,6 +385,7 @@ fn main() {
                             if let Ok(updater) = handle.updater() {
                                 if let Ok(Some(update)) = updater.check().await {
                                     if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                                        win::release_single_instance();
                                         handle.restart();
                                     }
                                 }
@@ -397,6 +403,7 @@ fn main() {
                 .menu(&menu)
                 .on_menu_event(|app, e| {
                     if e.id.as_ref() == "quit" {
+                        win::release_single_instance();
                         app.exit(0)
                     }
                 })
