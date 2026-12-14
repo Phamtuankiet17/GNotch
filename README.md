@@ -76,7 +76,7 @@ Toggle Start with Windows, pick English or Vietnamese, anchor to the left or rig
 Requirements: [Node.js](https://nodejs.org/), [Rust](https://rustup.rs/), Visual Studio Build Tools (C++), and WebView2 (preinstalled on Windows 10/11).
 
 ```powershell
-git clone https:/github.com/Phamtuankiet17/GNotch.git
+git clone https://github.com/Phamtuankiet17/GNotch.git
 cd GNotch
 npm install
 npm run dev      # run in development mode
@@ -106,4 +106,4 @@ Contributions are welcome! If you run into a bug, a broken music source, or have
 
 ## License
 
-[MIT](https:/github.com/Phamtuankiet17/GNotch/blob/main/LICENSE) — GNotch is free and open-source.
+[MIT](https://github.com/Phamtuankiet17/GNotch/blob/main/LICENSE) — GNotch is free and open-source.
