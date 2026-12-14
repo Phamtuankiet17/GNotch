@@ -330,7 +330,7 @@ body.right .flyout-slot { padding-left: 0; padding-right: 8px; }
 .mini-art:hover { transform: scale(1.03); border-color: var(--accent-ring); }
 .mini-art:active { transform: scale(0.96); }
 #mini-cover { width: 100%; height: 100%; object-fit: cover; display: block; }
-img.logo-fallback { object-fit: contain !important; background: #ffffff !important; }
+img.logo-fallback { object-fit: contain !important; background: transparent !important; }
 .tab-ico img.logo-fallback { border-radius: 6px; }
 .mini-seek-wrap { display: flex; flex-direction: column; gap: 3px; }
 .mini-times, .time-row {
