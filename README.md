@@ -106,4 +106,4 @@ Contributions are welcome! If you run into a bug, a broken music source, or have
 
 ## License
 
-[MIT](https://github.com/Phamtuankiet17/GNotch/blob/main/LICENSE) — GNotch is free and open-source.
+[MIT](https:/github.com/Phamtuankiet17/GNotch/blob/main/LICENSE) — GNotch is free and open-source.
