@@ -38,19 +38,20 @@ button { font: inherit; color: inherit; }
 /* Sticky Monochrome Glass Navbar */
 .nav {
   position: sticky; top: 0; z-index: 50;
-  background: rgba(20, 22, 29, 0.88);
+  background: rgba(25, 28, 36, 0.92);
   backdrop-filter: blur(20px) saturate(170%);
   -webkit-backdrop-filter: blur(20px) saturate(170%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
 }
 .nav-inner {
   height: 62px;
-  display: flex; align-items: center; gap: 24px;
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -0.2px; }
 .brand img { border-radius: 9px; display: block; }
-.nav-links { margin-left: auto; display: flex; align-items: center; gap: 22px; color: var(--muted); font-size: 14px; font-weight: 500; }
+.nav-right { margin-left: auto; display: flex; align-items: center; gap: 20px; }
+.nav-links { display: flex; align-items: center; gap: 20px; color: var(--muted); font-size: 14px; font-weight: 500; }
 .nav-links a:hover { color: var(--ink); }
 .nav-acts { display: flex; align-items: center; gap: 8px; }
 
