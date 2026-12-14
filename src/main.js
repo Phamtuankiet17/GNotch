@@ -8,7 +8,7 @@ const store = {
 /* ---------- i18n (English default, switchable in Settings) ---------- */
 const I18N = {
   en: {
-    handleTip: 'Drag up/down to reposition • Hover to open',
+    handleTip: 'Drag up/down to move • Hold or click to open',
     btnMusic: 'Search & play music',
     btnTabs: 'Hover to switch open apps',
     btnDisplay: 'Switch display (Screen 1 / Screen 2 / Extend)',
@@ -75,7 +75,7 @@ const I18N = {
     localLabel: 'Local',
   },
   vi: {
-    handleTip: 'Kéo lên/xuống để chỉnh vị trí • Giữ chuột để mở',
+    handleTip: 'Kéo lên/xuống để di chuyển • Giữ chuột hoặc bấm để mở',
     btnMusic: 'Tìm & phát nhạc',
     btnTabs: 'Di chuột để xem các tab đang mở',
     btnDisplay: 'Chuyển hiển thị màn hình (Màn 1 / Màn 2 / 2 màn)',
@@ -254,7 +254,7 @@ async function setMode(next, force = false) {
       return;
     }
     shellEl.classList.add('closing');
-    closeAnimTimer = setTimeout(finishCollapse, 130);
+    closeAnimTimer = setTimeout(finishCollapse, 105);
     return;
   }
 
@@ -312,50 +312,72 @@ function cancelCollapse() {
   }
 }
 
-function scheduleCollapse(ms = 2000) {
+function scheduleCollapse(ms = 1100) {
   if (hold || dragging) return;
   clearTimeout(collapseTimer);
   collapseTimer = setTimeout(() => setMode('collapsed'), ms);
 }
 
-/* ---------- collapsed handle: hover to open OR drag vertically to reposition ---------- */
+/* ---------- vertical drag (works on both collapsed handle and expanded dock) ---------- */
+let dragActive = false;
+let dragTarget = null;
+let dragPointerId = null;
 let dragStartY = 0;
 let dragStartTop = 16;
 let dragMoved = false;
 let dragRaf = 0;
 let pendingTop = 16;
+let suppressDockClick = false;
 
-handleEl.addEventListener('mouseenter', () => {
-  if (dragging) return;
+handleEl.addEventListener('mouseenter', e => {
+  if (dragging || dragActive || (e.buttons & 1)) return;
   cancelCollapse();
   clearTimeout(handleHoverTimer);
-  // Short delay lets the user grab & drag the collapsed handle before it expands.
+  // Give the user enough time (~400ms) to grab & drag the handle before auto-expanding.
   handleHoverTimer = setTimeout(() => {
-    if (!dragging && mode === 'collapsed') setMode('dock');
-  }, 130);
+    if (!dragging && !dragActive && mode === 'collapsed') setMode('dock');
+  }, 400);
 });
 
 handleEl.addEventListener('mouseleave', () => {
   clearTimeout(handleHoverTimer);
 });
 
-handleEl.addEventListener('pointerdown', e => {
+function beginDrag(el, e) {
   if (e.button !== 0) return;
   clearTimeout(handleHoverTimer);
+  clearDockHoverTimers();
   cancelCollapse();
-  dragging = true;
+  dragActive = true;
+  dragTarget = el;
+  dragPointerId = e.pointerId;
   dragMoved = false;
   dragStartY = e.screenY;
   dragStartTop = settings.topGap;
   pendingTop = settings.topGap;
-  handleEl.classList.add('dragging');
-  handleEl.setPointerCapture(e.pointerId);
-});
+  if (el === handleEl) {
+    dragging = true;
+    handleEl.classList.add('dragging');
+    handleEl.setPointerCapture(e.pointerId);
+  }
+}
 
-handleEl.addEventListener('pointermove', e => {
-  if (!dragging) return;
+handleEl.addEventListener('pointerdown', e => beginDrag(handleEl, e));
+dockEl.addEventListener('pointerdown', e => beginDrag(dockEl, e));
+
+window.addEventListener('pointermove', e => {
+  if (!dragActive || e.pointerId !== dragPointerId) return;
   const dy = e.screenY - dragStartY;
-  if (Math.abs(dy) >= 4) dragMoved = true;
+  const threshold = dragTarget === handleEl ? 4 : 6;
+  if (!dragMoved && Math.abs(dy) >= threshold) {
+    dragMoved = true;
+    dragging = true;
+    clearTimeout(handleHoverTimer);
+    clearDockHoverTimers();
+    cancelCollapse();
+    dragTarget.classList.add('dragging');
+    try { dragTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }
   if (!dragMoved) return;
   pendingTop = dragStartTop + dy;
   if (!dragRaf) {
@@ -369,29 +391,48 @@ handleEl.addEventListener('pointermove', e => {
 });
 
 function endDrag(e) {
-  if (!dragging) return;
+  if (!dragActive || e.pointerId !== dragPointerId) return;
+  const target = dragTarget;
+  const moved = dragMoved;
+  dragActive = false;
   dragging = false;
-  handleEl.classList.remove('dragging');
-  if (handleEl.hasPointerCapture(e.pointerId)) handleEl.releasePointerCapture(e.pointerId);
-  if (dragMoved) {
+  dragTarget = null;
+  dragPointerId = null;
+  target.classList.remove('dragging');
+  try {
+    if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+  } catch { /* ignore */ }
+  if (moved) {
     saveSettings();
-  } else {
+    if (target === dockEl) {
+      suppressDockClick = true;
+      setTimeout(() => { suppressDockClick = false; }, 120);
+    }
+  } else if (target === handleEl) {
     setMode('dock');
   }
 }
-handleEl.addEventListener('pointerup', endDrag);
-handleEl.addEventListener('pointercancel', endDrag);
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
 
-// Keep open while pointer is over the dock or active flyout; collapse 2s after pointer leaves.
+// Prevent a button click from firing right after dragging the expanded dock.
+dockEl.addEventListener('click', e => {
+  if (!suppressDockClick) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  suppressDockClick = false;
+}, true);
+
+// Keep open while pointer is over the dock or active flyout; collapse quickly after pointer leaves.
 document.addEventListener('mouseover', e => {
   if (dragging) return;
   if (e.target.closest('#handle, #dock, .flyout-slot')) {
     cancelCollapse();
   } else if (mode !== 'collapsed') {
-    scheduleCollapse(2000);
+    scheduleCollapse(1100);
   }
 });
-root.addEventListener('mouseleave', () => scheduleCollapse(2000));
+root.addEventListener('mouseleave', () => scheduleCollapse(1100));
 
 function clearDockHoverTimers() {
   clearTimeout(musicHoverTimer);
@@ -402,11 +443,10 @@ function clearDockHoverTimers() {
 // Square 1 (Music): hover pops out mini-player whenever a track is loaded (playing or paused); click toggles full search panel.
 $('#btn-music').addEventListener('mouseenter', () => {
   clearDockHoverTimers();
-  if (mode === 'music' || !current()) return;
-  const delay = mode === 'dock' ? 25 : 100;
+  if (dragging || dragActive || mode === 'music' || !current()) return;
   musicHoverTimer = setTimeout(() => {
-    if (mode !== 'music' && current()) setMode('mini');
-  }, delay);
+    if (!dragging && !dragActive && mode !== 'music' && current()) setMode('mini');
+  }, 120);
 });
 $('#btn-music').addEventListener('mouseleave', () => clearTimeout(musicHoverTimer));
 $('#btn-music').onclick = () => {
@@ -417,8 +457,10 @@ $('#btn-music').onclick = () => {
 // Square 2 (Open Tabs): hover pops out vertical icon-only strip level with dock.
 $('#btn-tabs').addEventListener('mouseenter', () => {
   clearDockHoverTimers();
-  const delay = mode === 'dock' ? 25 : 100;
-  tabHoverTimer = setTimeout(() => setMode('tabs'), delay);
+  if (dragging || dragActive) return;
+  tabHoverTimer = setTimeout(() => {
+    if (!dragging && !dragActive) setMode('tabs');
+  }, 120);
 });
 $('#btn-tabs').addEventListener('mouseleave', () => clearTimeout(tabHoverTimer));
 $('#btn-tabs').onclick = () => {
@@ -462,9 +504,10 @@ if (window.__TAURI__.event?.listen) {
 
 $('#btn-display').addEventListener('mouseenter', () => {
   clearDockHoverTimers();
-  if (!hasMultiDisplay) return;
-  const delay = mode === 'dock' ? 25 : 100;
-  displayHoverTimer = setTimeout(() => setMode('display'), delay);
+  if (dragging || dragActive || !hasMultiDisplay) return;
+  displayHoverTimer = setTimeout(() => {
+    if (!dragging && !dragActive && hasMultiDisplay) setMode('display');
+  }, 120);
 });
 $('#btn-display').addEventListener('mouseleave', () => clearTimeout(displayHoverTimer));
 $('#btn-display').onclick = () => {

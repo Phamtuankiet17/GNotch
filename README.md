@@ -20,7 +20,7 @@
 
 ## Features
 
-- **Gamer-friendly performance & HUD-safe edge dock** — runs under 100 MB RAM in a single lightweight process, tucks into the left or right screen edge, drags vertically away from your game HUD, and auto-collapses 2 seconds after your pointer leaves
+- **Gamer-friendly performance & HUD-safe edge dock** — runs under 100 MB RAM in a single lightweight process, tucks into the left or right screen edge, drags vertically away from your game HUD, and auto-collapses smoothly after your pointer leaves
 - **Ad-free music while you play** — search and stream from YouTube Music (fast direct stream + automatic `yt-dlp` fallback), local `Music` folder, Audius, and Internet Archive with queue, favorites, and playlists — no ads breaking your focus mid-match
 - **Hover mini-player & automatic audio mastering** — hover the Music button for cover art, seekable progress bar, and playback speed (`0.5x–2x`), with punchy mastering at normal/fast speeds and automatic warm reverb when slowed (`< 1x`)
 - **External media control (Windows SMTC)** — view and control Spotify, browsers, and other media players without Alt-Tabbing out of your session
