@@ -170,7 +170,6 @@
     $('#d-prog-bar').style.width = `${prog}%`;
   }, 600);
 
-  setDemoOpen(true);
-  setDemoMode('mini');
+  setDemoOpen(false);
   loadLatestRelease();
 })();
