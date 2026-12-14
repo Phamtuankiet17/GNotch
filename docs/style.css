@@ -84,19 +84,12 @@ button { font: inherit; color: inherit; }
 }
 .hero > *, .inst-grid > *, .gal-grid > * { min-width: 0; }
 .hero-brand-row {
-  display: flex; align-items: center; gap: 14px; margin-bottom: 20px; flex-wrap: wrap;
+  display: flex; align-items: center; margin-bottom: 22px;
 }
 .hero-icon {
   display: block; flex: none;
-  filter: drop-shadow(0 12px 24px rgba(5, 8, 22, 0.65));
+  filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.55));
 }
-.eyebrow {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 5px 12px; border-radius: 99px;
-  background: var(--surface); border: 1px solid var(--border);
-  font-size: 12.5px; color: var(--muted);
-}
-.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 8px var(--green); }
 h1 {
   margin: 0 0 18px;
   font-size: clamp(2.4rem, 4.8vw, 3.6rem);

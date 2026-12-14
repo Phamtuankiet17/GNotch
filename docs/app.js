@@ -24,7 +24,6 @@
         $('#ps-cmd').textContent = `curl -L -o "$env:TEMP\\GNotch-setup.exe" "${latestDownloadUrl}"; & "$env:TEMP\\GNotch-setup.exe"`;
       }
       if (rel.tag_name) {
-        $('#ver-pill').textContent = `${rel.tag_name} • Windows 10 / 11 • Free & Open-Source`;
         $('#meta-ver').textContent = rel.tag_name;
       }
       fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`)
@@ -48,7 +47,6 @@
             document.querySelectorAll('.dl-link').forEach(a => (a.href = url));
           }
           if (j.version) {
-            $('#ver-pill').textContent = `v${j.version} • Windows 10 / 11 • Free & Open-Source`;
             $('#meta-ver').textContent = `v${j.version}`;
           }
         }
