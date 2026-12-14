@@ -18,6 +18,9 @@
   --d-btn: rgba(255, 255, 255, 0.08);
   --d-accent: #f4f4f5;
   --d-accent-fg: #111113;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -26,8 +29,11 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 15px/1.6 "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font: 15px/1.62 var(--font-sans);
+  letter-spacing: -0.011em;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; }
@@ -49,7 +55,10 @@ button { font: inherit; color: inherit; }
   height: 64px;
   display: flex; align-items: center; justify-content: space-between; gap: 20px;
 }
-.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16.5px; letter-spacing: -0.2px; }
+.brand {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-family: var(--font-display); font-weight: 700; font-size: 17px; letter-spacing: -0.028em;
+}
 .brand img { display: block; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4)); }
 .nav-right { margin-left: auto; display: flex; align-items: center; gap: 20px; }
 .nav-links { display: flex; align-items: center; gap: 20px; color: var(--muted); font-size: 14px; font-weight: 500; }
@@ -92,10 +101,11 @@ button { font: inherit; color: inherit; }
 }
 h1 {
   margin: 0 0 18px;
-  font-size: clamp(2.4rem, 4.8vw, 3.6rem);
-  line-height: 1.06;
-  letter-spacing: -0.035em;
-  font-weight: 750;
+  font-family: var(--font-display);
+  font-size: clamp(2.45rem, 4.8vw, 3.65rem);
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  font-weight: 700;
 }
 .sub { margin: 0 0 26px; font-size: 16.5px; color: var(--muted); max-width: 48ch; }
 .cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -112,7 +122,7 @@ h1 {
 }
 .cmd-box code {
   min-width: 0;
-  font: 12px/1.4 ui-monospace, "Cascadia Code", Consolas, monospace;
+  font: 12px/1.4 var(--font-mono);
   color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .copy-btn {
@@ -290,16 +300,18 @@ h1 {
 .sec { padding: 72px 0; border-top: 1px solid var(--border); }
 h2 {
   margin: 0 0 34px;
-  font-size: clamp(1.75rem, 3.6vw, 2.55rem);
-  letter-spacing: -0.03em;
-  line-height: 1.15;
-  max-width: 20ch;
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 3.5vw, 2.5rem);
+  letter-spacing: -0.034em;
+  line-height: 1.14;
+  font-weight: 700;
+  max-width: 21ch;
 }
 
 /* Features Grid */
 .feat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 34px 36px; }
 .feat { border-top: 1.5px solid var(--border-hi); padding-top: 16px; }
-.feat h3 { margin: 0 0 8px; font-size: 17px; letter-spacing: -0.015em; }
+.feat h3 { margin: 0 0 8px; font-family: var(--font-display); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
 .feat p { margin: 0; font-size: 14.5px; color: var(--muted); }
 
 /* Gallery */
@@ -319,14 +331,14 @@ h2 {
 .inst-steps ol { margin: 0; padding-left: 20px; display: grid; gap: 14px; color: var(--muted); font-size: 15px; }
 .inst-steps b { color: var(--ink); }
 .inst-steps code {
-  font: 600 13px ui-monospace, Consolas, monospace;
+  font: 500 12.5px var(--font-mono);
   background: var(--surface-hi); padding: 2px 6px; border-radius: 6px; color: var(--ink);
 }
 .info-box {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 18px; padding: 22px 24px;
 }
-.info-box h3 { margin: 0 0 8px; font-size: 17px; }
+.info-box h3 { margin: 0 0 8px; font-family: var(--font-display); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
 .info-box p { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
 .info-box ul { margin: 0; padding-left: 18px; display: grid; gap: 8px; color: var(--muted); font-size: 13.5px; }
 .info-box b { color: var(--ink); }
