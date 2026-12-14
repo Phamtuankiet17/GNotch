@@ -212,7 +212,7 @@ async fn handle(mut sock: TcpStream) -> Result<(), ()> {
 
     let status = resp.status();
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\n{cors}Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {}\r\n{cors}Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
         status.as_u16(),
         status.canonical_reason().unwrap_or("OK")
     );

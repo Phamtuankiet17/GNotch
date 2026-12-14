@@ -3,10 +3,28 @@ const APP_NAME = 'GNotch';
 let audiusHost = null;
 const ytUrlCache = new Map(); // ytid -> { url, exp }
 const ytInFlight = new Map(); // ytid -> Promise<string>
+let discoverCache = null; // { items, exp }
+
+function ageDaysFromIso(iso) {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const days = Math.floor((Date.now() - ms) / 86_400_000);
+  return days >= 0 ? days : 0;
+}
+
+function normKey(s) {
+  return String(s || '')
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 async function getJson(url) {
   // Timeout so one slow/blocked source can't freeze search on weak networks.
-  const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  const r = await fetch(url, { signal: AbortSignal.timeout(4500) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -26,7 +44,10 @@ const Sources = {
     label: 'Local', ads: false,
     async search(q) {
       const list = await window.__TAURI__.core.invoke('search_local', { query: q });
-      return list.map(t => ({ id: 'local:' + t.path, source: 'local', title: t.name, artist: 'Local', cover: '', path: t.path }));
+      return list.map(t => ({
+        id: 'local:' + t.path, source: 'local', title: t.name, artist: 'Local', cover: '',
+        path: t.path, plays: 0, ageDays: null, bucket: '',
+      }));
     },
     async url(t) { return window.__TAURI__.core.convertFileSrc(t.path); },
   },
@@ -35,7 +56,8 @@ const Sources = {
     async search(q) {
       const list = await window.__TAURI__.core.invoke('yt_search', { query: q });
       return list.map(t => ({
-        id: 'yt:' + t.id, source: 'youtube', title: t.title, artist: t.artist, cover: t.cover, ytid: t.id,
+        id: 'yt:' + t.id, source: 'youtube', title: t.title, artist: t.artist, cover: t.cover,
+        ytid: t.id, plays: t.plays || 0, ageDays: t.age_days ?? null, bucket: t.bucket || '',
       }));
     },
     async url(t, fresh = false) {
@@ -65,6 +87,9 @@ const Sources = {
         return (data || []).slice(0, 15).map(t => ({
           id: 'audius:' + t.id, source: 'audius', title: t.title, artist: t.user?.name || '',
           cover: t.artwork?.['150x150'] || '', aid: t.id,
+          plays: Number(t.play_count) || 0,
+          ageDays: ageDaysFromIso(t.release_date || t.created_at),
+          bucket: '',
         }));
       } catch (e) {
         audiusHost = null; // rotate off dead node on next attempt
@@ -80,11 +105,14 @@ const Sources = {
     label: 'Archive', ads: false,
     async search(q) {
       const query = encodeURIComponent(`(${q}) AND mediatype:audio AND (collection:audio_music OR collection:etree OR subject:music)`);
-      const j = await getJson(`https://archive.org/advancedsearch.php?q=${query}&fl[]=identifier&fl[]=title&fl[]=creator&rows=10&output=json`);
+      const j = await getJson(`https://archive.org/advancedsearch.php?q=${query}&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=downloads&fl[]=date&sort[]=downloads+desc&rows=10&output=json`);
       return (j.response?.docs || []).map(d => ({
         id: 'archive:' + d.identifier, source: 'archive',
         title: [].concat(d.title || d.identifier)[0], artist: [].concat(d.creator || '')[0],
         cover: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`, ident: d.identifier,
+        plays: Number(d.downloads) || 0,
+        ageDays: ageDaysFromIso([].concat(d.date || '')[0]),
+        bucket: '',
       }));
     },
     async url(t) {
@@ -100,6 +128,52 @@ const Sources = {
 };
 const ORDER = ['local', 'youtube', 'audius', 'archive'];
 
+// Always rank Trending tracks first, followed immediately by New Releases, then remaining matches.
+function rankResults(items, q) {
+  const qn = normKey(q);
+  const titleHit = t => {
+    if (qn.length < 2) return 0;
+    const tn = normKey(t.title);
+    if (tn === qn) return 2;
+    if (tn.includes(qn)) return 1;
+    return 0;
+  };
+
+  // Deduplicate identical (title, artist) across sources, preferring higher plays.
+  const seen = new Map();
+  for (const t of items) {
+    const k = `${normKey(t.title)}|${normKey(t.artist)}`;
+    const prev = seen.get(k);
+    if (!prev || (t.plays || 0) > (prev.plays || 0)) {
+      seen.set(k, t);
+    }
+  }
+  const unique = [...seen.values()];
+
+  const trending = [];
+  const newRel = [];
+  const rest = [];
+
+  for (const t of unique) {
+    const isFresh = t.ageDays != null && t.ageDays <= 365;
+    if (t.bucket === 'new') {
+      newRel.push({ ...t, bucket: 'new' });
+    } else if (t.bucket === 'trending' || (t.source !== 'local' && (t.plays || 0) >= 5000 && !isFresh)) {
+      trending.push({ ...t, bucket: 'trending' });
+    } else if (isFresh && t.source !== 'local') {
+      newRel.push({ ...t, bucket: 'new' });
+    } else {
+      rest.push({ ...t, bucket: '' });
+    }
+  }
+
+  trending.sort((a, b) => (titleHit(b) - titleHit(a)) || ((b.plays || 0) - (a.plays || 0)));
+  newRel.sort((a, b) => ((a.ageDays ?? 999) - (b.ageDays ?? 999)) || ((b.plays || 0) - (a.plays || 0)));
+  rest.sort((a, b) => (titleHit(b) - titleHit(a)) || ((b.plays || 0) - (a.plays || 0)));
+
+  return [...trending, ...newRel, ...rest];
+}
+
 async function searchAll(q, enabled) {
   const names = ORDER.filter(s => enabled[s] && Sources[s].ads === false);
   const res = await Promise.allSettled(names.map(s => Sources[s].search(q)));
@@ -109,7 +183,36 @@ async function searchAll(q, enabled) {
     if (r.status === 'fulfilled') items.push(...r.value);
     else errors.push(`${Sources[names[i]].label}: ${r.reason}`);
   });
-  return { items, errors };
+  return { items: rankResults(items, q), errors };
+}
+
+async function discoverTracks(enabled) {
+  if (discoverCache && discoverCache.exp > Date.now()) return discoverCache.items;
+  let items = [];
+  if (enabled.youtube) {
+    try {
+      const list = await window.__TAURI__.core.invoke('yt_discover');
+      items = list.map(t => ({
+        id: 'yt:' + t.id, source: 'youtube', title: t.title, artist: t.artist, cover: t.cover,
+        ytid: t.id, plays: t.plays || 0, ageDays: t.age_days ?? null, bucket: t.bucket || 'trending',
+      }));
+    } catch { /* fallback below */ }
+  }
+  if (!items.length && enabled.audius) {
+    try {
+      const b = await audiusBase();
+      const { data } = await getJson(`${b}/v1/tracks/trending?limit=12&app_name=${APP_NAME}`);
+      items = (data || []).map(t => ({
+        id: 'audius:' + t.id, source: 'audius', title: t.title, artist: t.user?.name || '',
+        cover: t.artwork?.['150x150'] || '', aid: t.id,
+        plays: Number(t.play_count) || 0,
+        ageDays: ageDaysFromIso(t.release_date || t.created_at),
+        bucket: 'trending',
+      }));
+    } catch { /* ignore */ }
+  }
+  if (items.length) discoverCache = { items, exp: Date.now() + 10 * 60_000 };
+  return items;
 }
 
 function prefetchTrack(t) {

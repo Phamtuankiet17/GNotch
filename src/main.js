@@ -66,13 +66,38 @@ const I18N = {
     tracksCount: n => `${n} tracks`,
     sourceErr: s => `${s} failed, trying another source…`,
     playFailed: "Couldn't play track, skipping…",
-    ytReady: 'yt-dlp is ready (ad-free audio).',
-    ytMissing: 'yt-dlp will auto-download on first search.',
+    ytReady: 'Direct YouTube stream ready (yt-dlp fallback installed).',
+    ytMissing: 'Direct YouTube stream active (yt-dlp downloads only if needed).',
     checkUpdate: 'Check for updates',
     checkingUpdate: 'Checking…',
     upToDate: 'You are on the latest version.',
     updateErr: 'No release available yet.',
     localLabel: 'Local',
+    secTrending: 'Trending',
+    secNew: 'New Releases',
+    secMore: 'More',
+    discoverStatus: 'Trending & New Releases',
+    shareTitle: 'Voice Chat Share',
+    shareOff: 'OFF',
+    shareLive: 'LIVE',
+    shareRefresh: 'Refresh audio devices',
+    shareVol: 'Teammate vol',
+    shareOut: 'Output',
+    shareMixMic: 'Mix my mic + auto-duck',
+    shareMic: 'My mic',
+    shareTipBtn: 'Share music to Discord / Messenger (click: panel • right-click: ON/OFF)',
+    shareMiniTip: 'Share music to Voice Chat (ON/OFF)',
+    shareTip: 'Discord / Messenger: set Mic = CABLE Output & disable Noise Suppression.',
+    shareSetupDesc: 'Install free VB-Cable so Discord, Messenger & games can hear GNotch music.',
+    shareInstall: 'Install VB-Cable (Free)',
+    shareInstalling: 'Downloading VB-Cable…',
+    shareInstalledHint: 'Follow the installer window, then click Refresh.',
+    shareSetupSteps: '1. Install VB-Cable & Refresh • 2. Set Mic = CABLE Output in Discord / Messenger',
+    shareNeedCable: 'Virtual audio cable not found. Install VB-Cable first.',
+    shareNeedPerm: 'Allow microphone permission so GNotch can route audio to CABLE Input.',
+    shareNoMic: 'Sharing music (no physical mic active — teammates hear music only).',
+    shareErr: e => `Share failed: ${e}`,
+    defaultMic: 'Default microphone',
   },
   vi: {
     handleTip: 'Kéo lên/xuống để di chuyển • Giữ chuột hoặc bấm để mở',
@@ -133,25 +158,58 @@ const I18N = {
     tracksCount: n => `${n} bài`,
     sourceErr: s => `Nguồn ${s} lỗi, đang thử nguồn khác…`,
     playFailed: 'Không phát được bài này, chuyển bài tiếp',
-    ytReady: 'yt-dlp đã sẵn sàng (audio không quảng cáo).',
-    ytMissing: 'yt-dlp sẽ tự động tải về ở lần tìm đầu tiên.',
+    ytReady: 'Phát trực tiếp YouTube sẵn sàng (đã có dự phòng yt-dlp).',
+    ytMissing: 'Đang dùng luồng YouTube trực tiếp (chỉ tải yt-dlp nếu cần).',
     checkUpdate: 'Kiểm tra cập nhật',
     checkingUpdate: 'Đang kiểm tra…',
     upToDate: 'Đang dùng phiên bản mới nhất.',
     updateErr: 'Chưa có bản phát hành mới.',
     localLabel: 'Máy',
+    secTrending: 'Đang thịnh hành',
+    secNew: 'Mới phát hành',
+    secMore: 'Kết quả khác',
+    discoverStatus: 'Thịnh hành & Mới phát hành',
+    shareTitle: 'Phát nhạc vào Mic / Voice',
+    shareOff: 'TẮT',
+    shareLive: 'ĐANG PHÁT',
+    shareRefresh: 'Quét lại thiết bị âm thanh',
+    shareVol: 'Âm lượng đồng đội',
+    shareOut: 'Đầu ra',
+    shareMixMic: 'Gộp mic của tôi + tự giảm nhạc khi nói',
+    shareMic: 'Mic của tôi',
+    shareTipBtn: 'Phát nhạc qua Discord / Messenger (bấm: bảng chỉnh • chuột phải: BẬT/TẮT)',
+    shareMiniTip: 'Phát nhạc cho đồng đội nghe (BẬT/TẮT)',
+    shareTip: 'Discord / Messenger: chọn Mic = CABLE Output & tắt Khử ồn để nhạc trong nhất.',
+    shareSetupDesc: 'Cài VB-Cable miễn phí (chính chủ) để Discord, Messenger & game nghe được nhạc từ GNotch.',
+    shareInstall: 'Cài VB-Cable (Miễn phí)',
+    shareInstalling: 'Đang tải VB-Cable…',
+    shareInstalledHint: 'Bấm Install trong cửa sổ hiện lên, xong bấm Quét lại.',
+    shareSetupSteps: '1. Cài VB-Cable & bấm Quét lại • 2. Chọn Mic = CABLE Output trên Discord / Messenger',
+    shareNeedCable: 'Chưa thấy cáp âm thanh ảo. Hãy cài VB-Cable trước.',
+    shareNeedPerm: 'Hãy cho phép quyền Microphone để GNotch định tuyến nhạc sang CABLE Input.',
+    shareNoMic: 'Đang phát nhạc (không gộp mic thật — đồng đội chỉ nghe nhạc).',
+    shareErr: e => `Không thể phát vào mic: ${e}`,
+    defaultMic: 'Microphone mặc định',
   },
 };
 
-const saved = store.get('settings', {});
+const isPlainObj = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const rawSaved = store.get('settings', {});
+const saved = isPlainObj(rawSaved) ? rawSaved : {};
+const rawSources = isPlainObj(saved.sources) ? saved.sources : {};
 const settings = Object.assign(
-  { edge: 'left', topGap: 16, theme: 'system', lang: 'en', volume: 0.8, rate: 1 },
+  {
+    edge: 'left', topGap: 16, theme: 'system', lang: 'en', volume: 0.8, rate: 1,
+    shareVol: 0.7, shareMixMic: true, shareSinkLabel: '', shareMicLabel: '',
+  },
   saved,
-  { sources: Object.assign({ local: true, youtube: true, audius: true, archive: true }, saved.sources) },
+  { sources: Object.assign({ local: true, youtube: true, audius: true, archive: true }, rawSources) },
 );
 if (!Number.isFinite(settings.topGap)) settings.topGap = 16;
 if (!Number.isFinite(settings.volume)) settings.volume = 0.8;
 settings.volume = Math.min(1, Math.max(0, settings.volume));
+if (!Number.isFinite(settings.shareVol)) settings.shareVol = 0.7;
+settings.shareVol = Math.min(1, Math.max(0, settings.shareVol));
 // Migrate earlier installs where YouTube defaulted to off.
 if (!settings.ytDefaultV2) {
   settings.sources.youtube = true;
@@ -176,6 +234,7 @@ function applyLang() {
   renderNow();
   renderList();
   refreshYtHint();
+  syncShareUI();
 }
 
 /* ---------- notch modes, smooth transitions & auto-hide ---------- */
@@ -197,6 +256,7 @@ function boundsFor(m) {
 }
 
 let mode = 'collapsed';
+let modeSeq = 0;
 let collapseTimer = null;
 let closeAnimTimer = null;
 let handleHoverTimer = null;
@@ -225,6 +285,7 @@ function syncButtons() {
 }
 
 function finishCollapse() {
+  modeSeq++;
   stopSysMediaPoll();
   hideBrowserTabs(false);
   mode = 'collapsed';
@@ -247,6 +308,7 @@ async function setMode(next, force = false) {
   if (next === 'display' && !hasMultiDisplay) next = 'dock';
   if (next === mode && !force) return;
 
+  const seq = ++modeSeq;
   const prev = mode;
   if (next === 'collapsed') {
     if (prev === 'collapsed') {
@@ -261,6 +323,7 @@ async function setMode(next, force = false) {
   mode = next;
   const [w, h] = boundsFor(next);
   await invoke('set_bounds', { width: w, height: h, topGap: settings.topGap, right: isRight() });
+  if (seq !== modeSeq) return; // superseded by a newer mode switch or collapse while resizing
 
   handleEl.hidden = true;
   shellEl.hidden = false;
@@ -277,6 +340,7 @@ async function setMode(next, force = false) {
   if (next === 'music') {
     replayAnim($('#slot-music .flyout'));
     startSysMediaPoll();
+    if (!results.length && !$('#q').value.trim()) loadDiscover();
     setTimeout(() => $('#q').focus(), 30);
   } else {
     stopSysMediaPoll();
@@ -775,11 +839,24 @@ async function renderTabs() {
 
 /* ---------- music ---------- */
 const audio = $('#audio');
-let results = store.get('lastResults', []);
-let queue = store.get('queue', []);
-let qi = store.get('qi', -1);
-let favs = store.get('favs', []);
-let playlists = store.get('playlists', {});
+const validTrack = t => isPlainObj(t) && typeof t.id === 'string' && typeof t.title === 'string' && Boolean(Sources[t.source]);
+const cleanTracks = v => (Array.isArray(v) ? v.filter(validTrack) : []);
+const cleanPlaylists = v => {
+  const out = {};
+  if (!isPlainObj(v)) return out;
+  for (const [k, arr] of Object.entries(v)) {
+    if (!['__proto__', 'constructor', 'prototype', 'toString', 'valueOf'].includes(k)) {
+      out[k] = cleanTracks(arr);
+    }
+  }
+  return out;
+};
+let results = cleanTracks(store.get('lastResults', []));
+let queue = cleanTracks(store.get('queue', []));
+const rawQi = store.get('qi', -1);
+let qi = Number.isInteger(rawQi) && rawQi >= -1 && rawQi < queue.length ? rawQi : -1;
+let favs = cleanTracks(store.get('favs', []));
+let playlists = cleanPlaylists(store.get('playlists', {}));
 let view = 'results', openList = null;
 
 const current = () => queue[qi];
@@ -848,7 +925,20 @@ function renderList() {
     }) : [el('li', { className: 'muted', textContent: tr('noPlaylists') })];
   } else {
     const list = view === 'results' ? results : view === 'queue' ? queue : view === 'favs' ? favs : playlists[openList] || [];
-    items = list.map((t, i) => trackItem(t, list, i));
+    const showBuckets = view === 'results' && list.some(t => t.bucket === 'trending' || t.bucket === 'new');
+    items = [];
+    let lastBucket = null;
+    list.forEach((t, i) => {
+      if (showBuckets) {
+        const b = t.bucket || 'more';
+        if (b !== lastBucket) {
+          lastBucket = b;
+          const label = b === 'trending' ? tr('secTrending') : b === 'new' ? tr('secNew') : tr('secMore');
+          items.push(el('li', { className: 'list-sec', textContent: label }));
+        }
+      }
+      items.push(trackItem(t, list, i));
+    });
     if (openList) {
       const back = el('li', { textContent: `← ${openList}` });
       back.onclick = () => { openList = null; renderList(); };
@@ -862,10 +952,25 @@ document.querySelectorAll('.subtabs button').forEach(b => (b.onclick = () => { v
 
 let searchSeq = 0;
 
+async function loadDiscover() {
+  const seq = ++searchSeq;
+  const items = await discoverTracks(settings.sources).catch(() => []);
+  if (seq !== searchSeq || $('#q').value.trim()) return;
+  if (items.length) {
+    results = items;
+    status(tr('discoverStatus'));
+    renderList();
+  }
+}
+
 $('#search-form').onsubmit = async e => {
   e.preventDefault();
   const q = $('#q').value.trim();
-  if (!q) return;
+  if (!q) {
+    view = 'results'; openList = null;
+    loadDiscover();
+    return;
+  }
   const seq = ++searchSeq;
   status(tr('searching'));
   view = 'results'; openList = null;
@@ -1088,7 +1193,208 @@ for (const slider of [$('#seek'), $('#mini-seek')]) {
 }
 audio.volume = settings.volume;
 $('#vol').value = settings.volume;
-$('#vol').oninput = e => { audio.volume = settings.volume = +e.target.value; saveSettings(); };
+$('#vol').oninput = e => {
+  settings.volume = +e.target.value;
+  if (!AudioFX.setLocalVolume(settings.volume)) audio.volume = settings.volume;
+  saveSettings();
+};
+
+/* ---------- Voice Chat Share (Discord / Messenger / in-game teammates) ---------- */
+const shareOut = $('#share-out');
+const VIRTUAL_OUT_RE = /cable input|vb-audio|voicemeeter|virtual audio|hi-fi cable|sonar.*mic|virtual cable/i;
+const VIRTUAL_IN_RE = /cable output|voicemeeter out|virtual|stereo mix|what u hear/i;
+let shareOutputs = [];
+let shareMics = [];
+let hasVirtualCable = false;
+
+function setShareMsg(txt) {
+  const m = $('#share-msg');
+  m.hidden = !txt;
+  m.textContent = txt || '';
+}
+
+function syncShareUI() {
+  const live = AudioFX.isSharing();
+  $('#share-btn').classList.toggle('live', live);
+  $('#mini-share').classList.toggle('live', live);
+  $('#share-toggle').classList.toggle('live', live);
+  $('#share-toggle').textContent = live ? tr('shareLive') : tr('shareOff');
+  $('#share-mic-row').hidden = !settings.shareMixMic;
+}
+
+async function ensureWebAudioDeviceLabels() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const devs = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  const hasLabels = devs.some(d => d.kind === 'audiooutput' && d.label);
+  if (hasLabels) return;
+  if (!navigator.mediaDevices.getUserMedia) return;
+  // One-time prompt so WebView2 unlocks real output/input labels & setSinkId device IDs.
+  hold++;
+  try {
+    const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+    tmp.getTracks().forEach(t => t.stop());
+  } catch { /* user denied mic permission */ } finally {
+    hold--;
+  }
+}
+
+async function refreshShareDevices(unlockLabels = false) {
+  setShareMsg('');
+  const winAudio = await invoke('audio_outputs').catch(() => ({ outputs: [], has_virtual_cable: false }));
+  hasVirtualCable = Boolean(winAudio.has_virtual_cable);
+
+  if (unlockLabels && hasVirtualCable) {
+    await ensureWebAudioDeviceLabels();
+  }
+
+  let outs = [];
+  let mics = [];
+  if (navigator.mediaDevices?.enumerateDevices) {
+    const all = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    outs = all.filter(d => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
+    // Strictly exclude virtual outputs from mic list so a feedback loop is impossible.
+    mics = all.filter(d => d.kind === 'audioinput' && d.deviceId && !VIRTUAL_IN_RE.test(d.label || ''));
+    if (!hasVirtualCable && outs.some(d => VIRTUAL_OUT_RE.test(d.label || ''))) {
+      hasVirtualCable = true;
+    }
+  }
+  shareOutputs = outs;
+  shareMics = mics;
+
+  $('#share-ready').hidden = !hasVirtualCable;
+  $('#share-setup').hidden = hasVirtualCable;
+
+  if (hasVirtualCable) {
+    const sinkSel = $('#share-sink');
+    if (outs.length) {
+      sinkSel.replaceChildren(...outs.map(d => el('option', { value: d.deviceId, textContent: d.label || 'Audio Output' })));
+      const pick = outs.find(d => settings.shareSinkLabel && d.label === settings.shareSinkLabel)
+        || outs.find(d => VIRTUAL_OUT_RE.test(d.label || ''))
+        || outs[0];
+      if (pick) sinkSel.value = pick.deviceId;
+    } else {
+      sinkSel.replaceChildren(el('option', { value: '', textContent: winAudio.virtual_name || 'CABLE Input' }));
+    }
+
+    const micSel = $('#share-mic');
+    const seen = new Set(['', 'default', 'communications']);
+    const realMics = mics.filter(d => {
+      if (seen.has(d.deviceId)) return false;
+      seen.add(d.deviceId);
+      return true;
+    });
+    const opts = realMics.length
+      ? realMics.map(d => el('option', { value: d.deviceId, textContent: d.label || 'Microphone' }))
+      : [el('option', { value: '', textContent: tr('defaultMic') })];
+    micSel.replaceChildren(...opts);
+    // Prefer saved real hardware mic, else first non-virtual mic (never default to CABLE Output).
+    const savedMic = realMics.find(d => settings.shareMicLabel && d.label === settings.shareMicLabel) || realMics[0];
+    micSel.value = savedMic ? savedMic.deviceId : '';
+  }
+  syncShareUI();
+}
+
+async function toggleShare(fromMini = false) {
+  if (AudioFX.isSharing()) {
+    AudioFX.stopShare();
+    setShareMsg('');
+    syncShareUI();
+    return;
+  }
+  await refreshShareDevices(true);
+  if (!hasVirtualCable) {
+    if (fromMini) await setMode('music');
+    $('#share-box').hidden = false;
+    setShareMsg(tr('shareNeedCable'));
+    return;
+  }
+  const sinkId = $('#share-sink').value || shareOutputs.find(d => VIRTUAL_OUT_RE.test(d.label || ''))?.deviceId || '';
+  if (!sinkId) {
+    if (fromMini) await setMode('music');
+    $('#share-box').hidden = false;
+    setShareMsg(tr('shareNeedPerm'));
+    syncShareUI();
+    return;
+  }
+  const micId = $('#share-mic').value || '';
+  try {
+    const res = await AudioFX.startShare({
+      audioEl: audio,
+      outEl: shareOut,
+      sinkId,
+      volume: settings.shareVol,
+      mixMic: settings.shareMixMic,
+      micId,
+    });
+    setShareMsg(settings.shareMixMic && !res.micOk ? tr('shareNoMic') : '');
+  } catch (e) {
+    AudioFX.stopShare();
+    setShareMsg(tr('shareErr', e?.message || e));
+  }
+  syncShareUI();
+}
+
+$('#share-vol').value = settings.shareVol;
+$('#share-vol').oninput = e => {
+  settings.shareVol = +e.target.value;
+  AudioFX.setShareVolume(settings.shareVol);
+  saveSettings();
+};
+$('#share-mix-mic').checked = !!settings.shareMixMic;
+$('#share-mix-mic').onchange = async e => {
+  settings.shareMixMic = e.target.checked;
+  saveSettings();
+  syncShareUI();
+  if (AudioFX.isSharing()) {
+    const ok = await AudioFX.setShareMic(settings.shareMixMic, $('#share-mic').value).catch(() => false);
+    setShareMsg(settings.shareMixMic && !ok ? tr('shareNoMic') : '');
+  }
+};
+$('#share-sink').onchange = async e => {
+  const chosen = shareOutputs.find(d => d.deviceId === e.target.value);
+  settings.shareSinkLabel = chosen?.label || '';
+  saveSettings();
+  if (AudioFX.isSharing()) await AudioFX.setShareSink(e.target.value).catch(() => {});
+};
+$('#share-mic').onchange = async e => {
+  const chosen = shareMics.find(d => d.deviceId === e.target.value);
+  settings.shareMicLabel = chosen?.label || '';
+  saveSettings();
+  if (AudioFX.isSharing() && settings.shareMixMic) {
+    await AudioFX.setShareMic(true, e.target.value).catch(() => {});
+  }
+};
+
+$('#share-btn').onclick = async () => {
+  cancelCollapse();
+  const box = $('#share-box');
+  box.hidden = !box.hidden;
+  if (!box.hidden) await refreshShareDevices(false);
+};
+$('#share-btn').oncontextmenu = e => {
+  e.preventDefault();
+  cancelCollapse();
+  toggleShare(false);
+};
+$('#mini-share').onclick = () => { cancelCollapse(); toggleShare(true); };
+$('#share-toggle').onclick = () => { cancelCollapse(); toggleShare(false); };
+$('#share-refresh').onclick = () => refreshShareDevices(true);
+$('#share-check').onclick = () => refreshShareDevices(true);
+$('#share-close').onclick = () => { $('#share-box').hidden = true; };
+$('#share-install').onclick = async () => {
+  const btn = $('#share-install');
+  btn.disabled = true;
+  setShareMsg(tr('shareInstalling'));
+  try {
+    await invoke('install_vbcable');
+    setShareMsg(tr('shareInstalledHint'));
+  } catch (e) {
+    setShareMsg(String(e));
+  } finally {
+    btn.disabled = false;
+  }
+};
+syncShareUI();
 
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', togglePlay);

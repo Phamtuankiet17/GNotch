@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
-use windows::core::{PCWSTR, PWSTR, VARIANT};
+use windows::core::{w, PCWSTR, PWSTR, VARIANT};
 use windows::Win32::Devices::Display::{
     GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
     DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTEND,
@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
+use windows::Win32::Media::Audio::{waveOutGetDevCapsW, waveOutGetNumDevs, WAVEOUTCAPSW};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -29,7 +30,7 @@ use windows::Win32::UI::Accessibility::{
     TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_InvokePatternId,
     UIA_SelectionItemPatternId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
 };
-use windows::Win32::UI::Shell::ExtractIconExW;
+use windows::Win32::UI::Shell::{ExtractIconExW, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Serialize)]
@@ -132,16 +133,16 @@ unsafe fn draw_icon_bgra(hicon: HICON, size: i32, flags: DI_FLAGS) -> Option<Vec
 unsafe fn hicon_to_data_url(hicon: HICON) -> Option<String> {
     const SZ: i32 = 32;
     let mut bgra = draw_icon_bgra(hicon, SZ, DI_NORMAL)?;
-    let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+    let has_alpha = bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     if !has_alpha {
         // Legacy icon without an alpha channel: derive alpha from the monochrome mask.
         if let Some(mask) = draw_icon_bgra(hicon, SZ, DI_MASK) {
-            for (px, m) in bgra.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+            for (px, m) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
                 px[3] = if m[0] == 0 { 255 } else { 0 };
             }
         }
     }
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2); // BGRA -> RGBA
     }
     let mut png_bytes = Vec::new();
@@ -329,14 +330,14 @@ unsafe fn find_tab_elements(
     let tab_item_cond = uia
         .CreatePropertyCondition(
             UIA_ControlTypePropertyId,
-            &VARIANT::from(UIA_TabItemControlTypeId.0 as i32),
+            &VARIANT::from(UIA_TabItemControlTypeId.0),
         )
         .ok()?;
 
     // Fast path: locate the Tab strip container first so we skip walking the webpage DOM.
     if let Ok(tab_strip_cond) = uia.CreatePropertyCondition(
         UIA_ControlTypePropertyId,
-        &VARIANT::from(UIA_TabControlTypeId.0 as i32),
+        &VARIANT::from(UIA_TabControlTypeId.0),
     ) {
         if let Ok(strip) = root.FindFirst(TreeScope_Descendants, &tab_strip_cond) {
             if let Ok(arr) = strip.FindAll(TreeScope_Children, &tab_item_cond) {
@@ -507,6 +508,80 @@ pub fn display_status() -> Option<DisplayStatus> {
     }
 }
 
+#[derive(Serialize)]
+pub struct AudioDevices {
+    pub outputs: Vec<String>,
+    pub has_virtual_cable: bool,
+    pub virtual_name: Option<String>,
+}
+
+pub fn is_virtual_cable_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("cable input")
+        || lower.contains("vb-audio")
+        || lower.contains("voicemeeter")
+        || lower.contains("virtual audio")
+        || lower.contains("hi-fi cable")
+        || lower.contains("sonar - mic")
+        || lower.contains("virtual cable")
+}
+
+/// Enumerate active Windows audio playback endpoints without triggering browser mic permissions.
+pub fn list_audio_outputs() -> AudioDevices {
+    let mut outputs = Vec::new();
+    unsafe {
+        let count = waveOutGetNumDevs();
+        for i in 0..count {
+            let mut caps = WAVEOUTCAPSW::default();
+            if waveOutGetDevCapsW(
+                i as usize,
+                &mut caps,
+                std::mem::size_of::<WAVEOUTCAPSW>() as u32,
+            ) == 0
+            {
+                let pname = caps.szPname;
+                let end = pname.iter().position(|&c| c == 0).unwrap_or(pname.len());
+                let name = String::from_utf16_lossy(&pname[..end]).trim().to_string();
+                if !name.is_empty() && !outputs.contains(&name) {
+                    outputs.push(name);
+                }
+            }
+        }
+    }
+    let virtual_name = outputs.iter().find(|n| is_virtual_cable_name(n)).cloned();
+    AudioDevices {
+        has_virtual_cable: virtual_name.is_some(),
+        virtual_name,
+        outputs,
+    }
+}
+
+/// Launch a trusted local installer with standard Windows UAC elevation.
+pub fn launch_elevated(path: &std::path::Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("Installer executable not found".into());
+    }
+    let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let dir_wide: Option<Vec<u16>> = path.parent().map(|p| {
+        p.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect()
+    });
+    let dir_ptr = dir_wide.as_ref().map(|v| PCWSTR(v.as_ptr())).unwrap_or(PCWSTR::null());
+    let h = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            dir_ptr,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (h.0 as isize) <= 32 {
+        return Err("Installer launch was cancelled or failed".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,5 +608,14 @@ mod tests {
             assert!(st.connected >= 1);
             assert!(["", "internal", "external", "extend", "clone"].contains(&st.mode.as_str()));
         }
+    }
+
+    #[test]
+    fn virtual_cable_detection() {
+        assert!(is_virtual_cable_name("CABLE Input (VB-Audio Virtual C"));
+        assert!(is_virtual_cable_name("VoiceMeeter Input (VB-Audio)"));
+        assert!(is_virtual_cable_name("Virtual Audio Cable"));
+        assert!(!is_virtual_cable_name("Speakers (Realtek(R) Audio)"));
+        assert!(!is_virtual_cable_name("Headphones (HyperX Cloud II)"));
     }
 }

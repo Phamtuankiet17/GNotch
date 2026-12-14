@@ -168,15 +168,55 @@ pub fn system_media_cmd(cmd: &str) -> Result<(), String> {
 
 /* ---------- Optional YouTube source via yt-dlp ---------- */
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct YtTrack {
-    id: String,
-    title: String,
-    artist: String,
-    cover: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: String,
+    pub plays: u64,
+    pub age_days: Option<u32>,
+    pub bucket: String,
 }
 
 const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+const VBCABLE_URL: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
+
+/// Download official signed VB-Cable driver pack via HTTPS and extract to a temp folder.
+pub fn prepare_vbcable_installer() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("gnotch-vbcable");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create temp folder: {e}"))?;
+    let zip = dir.join("vbcable.zip");
+    let status = curl()
+        .args(["-fsSL", "--retry", "2", "--connect-timeout", "10", "--max-time", "90", "-o"])
+        .arg(&zip)
+        .arg(VBCABLE_URL)
+        .status()
+        .map_err(|e| format!("Failed to download VB-Cable: {e}"))?;
+    if !status.success() {
+        return Err("Failed to download official VB-Cable package".into());
+    }
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let tar_ok = Command::new(PathBuf::from(sys_root).join(r"System32\tar.exe"))
+        .args(["-xf"])
+        .arg(&zip)
+        .arg("-C")
+        .arg(&dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(&zip);
+    if !tar_ok {
+        return Err("Failed to extract VB-Cable package".into());
+    }
+    let setup = dir.join("VBCABLE_Setup_x64.exe");
+    if !setup.is_file() {
+        return Err("VBCABLE_Setup_x64.exe missing from archive".into());
+    }
+    Ok(setup)
+}
 
 fn dl_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -243,9 +283,13 @@ fn valid_yt_id(id: &str) -> bool {
 }
 
 const YTM_SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search";
+const YTM_BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse";
+const YT_SEARCH_URL: &str = "https://www.youtube.com/youtubei/v1/search";
 // YouTube Music filter params: Songs tab & Music Videos tab.
 const YTM_SONGS_PARAM: &str = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D";
 const YTM_VIDEOS_PARAM: &str = "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D";
+// YouTube filter param: Videos uploaded this year (sorted by relevance).
+const YT_THIS_YEAR_VIDEO_PARAM: &str = "EgQIBRAB";
 
 fn is_non_music_title(title: &str) -> bool {
     let t = title.to_lowercase();
@@ -254,9 +298,127 @@ fn is_non_music_title(title: &str) -> bool {
         "giải thích", "interview", "phỏng vấn", "podcast", "vlog", "unboxing",
         "trailer", "teaser", "behind the scenes", "hậu trường", "tutorial",
         "hướng dẫn", "gameplay", "highlights", "tin tức", "drama", "full movie",
-        "phim ", "tập ", "episode", "making of", "documentary",
+        "phim ", "tập ", "episode", "making of", "documentary", "#shorts", "leak)",
     ];
     BLOCK.iter().any(|w| t.contains(w))
+}
+
+/// Parse human count strings like "1.9B plays", "490M views", "245K plays", "12,345 views".
+fn parse_count(raw: &str) -> u64 {
+    for tok in raw.split_whitespace() {
+        let clean = tok.replace(',', "");
+        if clean.is_empty() || !clean.as_bytes()[0].is_ascii_digit() {
+            continue;
+        }
+        let last = clean.as_bytes()[clean.len() - 1].to_ascii_uppercase();
+        let (num_str, mult) = match last {
+            b'B' => (&clean[..clean.len() - 1], 1_000_000_000.0),
+            b'M' => (&clean[..clean.len() - 1], 1_000_000.0),
+            b'K' => (&clean[..clean.len() - 1], 1_000.0),
+            _ => (clean.as_str(), 1.0),
+        };
+        if let Ok(v) = num_str.parse::<f64>() {
+            if v.is_finite() && v >= 0.0 {
+                return (v * mult).round() as u64;
+            }
+        }
+    }
+    0
+}
+
+/// Parse relative publish time like "3 days ago", "2 weeks ago", "1 month ago" into days.
+fn parse_age_days(raw: &str) -> Option<u32> {
+    let lower = raw.to_lowercase();
+    let mut num: Option<u32> = None;
+    for tok in lower.split_whitespace() {
+        if let Ok(n) = tok.parse::<u32>() {
+            num = Some(n);
+            continue;
+        }
+        if let Some(n) = num {
+            if tok.starts_with("minute") || tok.starts_with("hour") || tok.starts_with("second") {
+                return Some(0);
+            }
+            if tok.starts_with("day") {
+                return Some(n);
+            }
+            if tok.starts_with("week") {
+                return Some(n.saturating_mul(7));
+            }
+            if tok.starts_with("month") {
+                return Some(n.saturating_mul(30));
+            }
+            if tok.starts_with("year") {
+                return Some(n.saturating_mul(365));
+            }
+        }
+    }
+    None
+}
+
+/// Parse "2:53" or "1:02:10" into total seconds.
+fn parse_duration_secs(raw: &str) -> Option<u32> {
+    let parts: Vec<u32> = raw.trim().split(':').map(|p| p.parse::<u32>().ok()).collect::<Option<_>>()?;
+    match parts.as_slice() {
+        [m, s] => Some(m * 60 + s),
+        [h, m, s] => Some(h * 3600 + m * 60 + s),
+        _ => None,
+    }
+}
+
+/// Normalize song titles so studio YTM tracks match their official YouTube video equivalents.
+fn norm_title(s: &str) -> String {
+    let mut cleaned = String::with_capacity(s.len());
+    let mut depth = 0u8;
+    for ch in s.chars() {
+        match ch {
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => {
+                if ch.is_alphanumeric() || ch.is_whitespace() {
+                    for lc in ch.to_lowercase() {
+                        cleaned.push(lc);
+                    }
+                } else {
+                    cleaned.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn post_json(url: &str, origin: &str, payload: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
+    let mut child = curl()
+        .args([
+            "-fsSL",
+            "--max-time",
+            &timeout_secs.to_string(),
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json; charset=utf-8",
+            "-H",
+            &format!("Origin: {origin}"),
+            "--data-binary",
+            "@-",
+            url,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Request failed: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| format!("Request error: {e}"))?;
+    if !out.status.success() {
+        return Err("Upstream HTTP error".into());
+    }
+    Ok(out.stdout)
 }
 
 fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Result<Vec<YtTrack>, String> {
@@ -274,40 +436,9 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
     })
     .to_string();
 
-    let mut child = curl()
-        .args([
-            "-fsSL",
-            "--max-time",
-            "10",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json; charset=utf-8",
-            "-H",
-            "Origin: https://music.youtube.com",
-            "--data-binary",
-            "@-",
-            YTM_SEARCH_URL,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to search YouTube Music: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(payload.as_bytes());
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("YouTube Music search error: {e}"))?;
-    if !out.status.success() {
-        return Err("YouTube Music search failed".into());
-    }
-
+    let body = post_json(YTM_SEARCH_URL, "https://music.youtube.com", &payload, 10)?;
     let root: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|_| "Invalid YouTube Music response")?;
+        serde_json::from_slice(&body).map_err(|_| "Invalid YouTube Music response")?;
     let shelves = root
         .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
         .and_then(|v| v.as_array());
@@ -342,9 +473,10 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
             if title.is_empty() || (filter_titles && is_non_music_title(&title)) {
                 continue;
             }
-            let artist = m
+            let col1_runs = m
                 .pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text/runs")
-                .and_then(|v| v.as_array())
+                .and_then(|v| v.as_array());
+            let artist = col1_runs
                 .map(|runs| {
                     let mut s = String::new();
                     for r in runs {
@@ -359,6 +491,24 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "YouTube Music".into());
 
+            // Parse play/view count from flexColumns[2] ("490M plays") or col1 tail ("10M views").
+            let col2_text = m
+                .pointer("/flexColumns/2/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let mut plays = parse_count(col2_text);
+            if plays == 0 {
+                if let Some(runs) = col1_runs {
+                    for r in runs {
+                        let txt = r.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                        if txt.contains("play") || txt.contains("view") {
+                            plays = parse_count(txt);
+                            break;
+                        }
+                    }
+                }
+            }
+
             let cover = m
                 .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
                 .and_then(|v| v.as_array())
@@ -369,11 +519,365 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
                 .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
 
             if !tracks.iter().any(|t: &YtTrack| t.id == id) {
-                tracks.push(YtTrack { id: id.to_string(), title, artist, cover });
+                tracks.push(YtTrack {
+                    id: id.to_string(),
+                    title,
+                    artist,
+                    cover,
+                    plays,
+                    age_days: None,
+                    bucket: String::new(),
+                });
             }
         }
     }
     Ok(tracks)
+}
+
+/// Fetch fresh music releases (uploaded this year) matching the user's query with real publish age.
+fn yt_recent_music(query: &str, limit: usize) -> Result<Vec<YtTrack>, String> {
+    let payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20260101.00.00",
+                "hl": "en",
+                "gl": "VN"
+            }
+        },
+        "query": format!("{query} official audio"),
+        "params": YT_THIS_YEAR_VIDEO_PARAM
+    })
+    .to_string();
+
+    let body = post_json(YT_SEARCH_URL, "https://www.youtube.com", &payload, 6)?;
+    let root: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "Bad JSON")?;
+    let sections = root
+        .pointer("/contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents")
+        .and_then(|v| v.as_array());
+    let Some(sections) = sections else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::new();
+    for sec in sections {
+        let Some(items) = sec.pointer("/itemSectionRenderer/contents").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for item in items {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(v) = item.get("videoRenderer") else { continue };
+            let id = v.get("videoId").and_then(|x| x.as_str()).unwrap_or("");
+            if !valid_yt_id(id) {
+                continue;
+            }
+            let title = v
+                .pointer("/title/runs/0/text")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if title.is_empty() || is_non_music_title(&title) {
+                continue;
+            }
+            let dur_str = v.pointer("/lengthText/simpleText").and_then(|x| x.as_str()).unwrap_or("");
+            let Some(dur) = parse_duration_secs(dur_str) else { continue };
+            if !(45..=900).contains(&dur) {
+                continue;
+            }
+            let pub_str = v.pointer("/publishedTimeText/simpleText").and_then(|x| x.as_str()).unwrap_or("");
+            let Some(age) = parse_age_days(pub_str) else { continue };
+            if age > 365 {
+                continue;
+            }
+            let views_str = v
+                .pointer("/shortViewCountText/simpleText")
+                .or_else(|| v.pointer("/viewCountText/simpleText"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let plays = parse_count(views_str);
+            let artist = v
+                .pointer("/ownerText/runs/0/text")
+                .and_then(|x| x.as_str())
+                .unwrap_or("YouTube")
+                .trim()
+                .to_string();
+            if !out.iter().any(|t: &YtTrack| t.id == id) {
+                out.push(YtTrack {
+                    id: id.to_string(),
+                    title,
+                    artist,
+                    cover: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
+                    plays,
+                    age_days: Some(age),
+                    bucket: "new".into(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Arrange search matches into Trending (highest popularity & query match) first,
+/// followed by New Releases (newest uploaded tracks matching the query).
+fn rank_trending_then_new(query: &str, mut songs: Vec<YtTrack>, recent: Vec<YtTrack>) -> Vec<YtTrack> {
+    let qn = norm_title(query);
+    let mut extras = Vec::new();
+
+    // Enrich clean YTM studio tracks with release age from recent matches instead of duplicating.
+    for r in recent {
+        let rn = norm_title(&r.title);
+        if let Some(existing) = songs.iter_mut().find(|s| {
+            if s.id == r.id {
+                return true;
+            }
+            let sn = norm_title(&s.title);
+            !sn.is_empty() && sn.len() >= 3 && (rn == sn || rn.contains(&sn) || sn.contains(&rn))
+        }) {
+            if existing.age_days.is_none_or(|cur| r.age_days.unwrap_or(999) < cur) {
+                existing.age_days = r.age_days;
+            }
+            if r.plays > existing.plays {
+                existing.plays = r.plays;
+            }
+        } else {
+            extras.push(r);
+        }
+    }
+
+    let title_hit = |t: &YtTrack| -> bool {
+        if qn.len() < 2 {
+            return false;
+        }
+        let tn = norm_title(&t.title);
+        tn == qn || tn.contains(&qn)
+    };
+
+    // Split into Trending (top hits / direct title matches) and New Releases (recent <= 365 days).
+    let mut trending: Vec<YtTrack> = Vec::new();
+    let mut new_rel: Vec<YtTrack> = Vec::new();
+
+    // Sort studio tracks by exact title match first, then highest play count (most trending first).
+    songs.sort_by(|a, b| {
+        title_hit(b)
+            .cmp(&title_hit(a))
+            .then_with(|| b.plays.cmp(&a.plays))
+    });
+
+    // Reserve recent non-exact-title studio tracks (when enough top hits exist) for New Releases,
+    // while keeping top mega-hits and exact song title matches right in Trending.
+    let top_plays = songs.first().map(|s| s.plays).unwrap_or(0);
+    for mut s in songs {
+        let is_fresh = s.age_days.is_some_and(|d| d <= 365);
+        let is_exact = title_hit(&s);
+        let is_top_hit = top_plays > 0 && s.plays >= top_plays / 3;
+        if is_fresh && !is_exact && !is_top_hit && trending.len() >= 3 {
+            s.bucket = "new".into();
+            new_rel.push(s);
+        } else if trending.len() < 8 {
+            s.bucket = "trending".into();
+            trending.push(s);
+        } else if is_fresh {
+            s.bucket = "new".into();
+            new_rel.push(s);
+        } else {
+            s.bucket = "trending".into();
+            trending.push(s);
+        }
+    }
+
+    for mut r in extras {
+        if new_rel.len() >= 6 {
+            break;
+        }
+        r.bucket = "new".into();
+        new_rel.push(r);
+    }
+
+    // New Releases sorted newest first, then by views.
+    new_rel.sort_by(|a, b| {
+        a.age_days
+            .unwrap_or(999)
+            .cmp(&b.age_days.unwrap_or(999))
+            .then_with(|| b.plays.cmp(&a.plays))
+    });
+
+    trending.extend(new_rel);
+    trending
+}
+
+/// Live Trending + New Releases recommendations from YouTube Music Explore (for empty search state).
+pub fn yt_discover() -> Result<Vec<YtTrack>, String> {
+    let payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20260101.01.00",
+                "hl": "en",
+                "gl": "VN"
+            }
+        },
+        "browseId": "FEmusic_explore"
+    })
+    .to_string();
+
+    let body = post_json(YTM_BROWSE_URL, "https://music.youtube.com", &payload, 8)?;
+    let root: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "Bad Explore JSON")?;
+    let shelves = root
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array());
+    let Some(shelves) = shelves else {
+        return Ok(Vec::new());
+    };
+
+    let mut trending = Vec::new();
+    let mut new_rel = Vec::new();
+    for sh in shelves {
+        let Some(c) = sh.get("musicCarouselShelfRenderer") else { continue };
+        let heading = c
+            .pointer("/header/musicCarouselShelfBasicHeaderRenderer/title/runs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                    .collect::<String>()
+            })
+            .unwrap_or_default()
+            .to_lowercase();
+        let is_trending = heading.contains("trending");
+        let is_new = heading.contains("new");
+        if !is_trending && !is_new {
+            continue;
+        }
+        let Some(contents) = c.get("contents").and_then(|v| v.as_array()) else { continue };
+        for it in contents {
+            if let Some(m) = it.get("musicResponsiveListItemRenderer") {
+                let id = m
+                    .pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
+                    .or_else(|| m.pointer("/playlistItemData/videoId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !valid_yt_id(id) {
+                    continue;
+                }
+                let title = m
+                    .pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if title.is_empty() || is_non_music_title(&title) {
+                    continue;
+                }
+                let col1 = m
+                    .pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text/runs")
+                    .and_then(|v| v.as_array());
+                let artist = col1
+                    .and_then(|runs| runs.first())
+                    .and_then(|r| r.get("text"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("YouTube Music")
+                    .trim()
+                    .to_string();
+                let plays = col1
+                    .map(|runs| {
+                        runs.iter()
+                            .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                            .find(|s| s.contains("view") || s.contains("play"))
+                            .map(parse_count)
+                            .unwrap_or(0)
+                    })
+                    .unwrap_or(0);
+                let cover = m
+                    .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.last())
+                    .and_then(|t| t.get("url"))
+                    .and_then(|u| u.as_str())
+                    .map(|u| u.replace("w60-h60", "w300-h300").replace("w120-h120", "w300-h300"))
+                    .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+                let track = YtTrack {
+                    id: id.to_string(),
+                    title,
+                    artist,
+                    cover,
+                    plays,
+                    age_days: is_new.then_some(7),
+                    bucket: if is_trending { "trending" } else { "new" }.into(),
+                };
+                if is_trending && trending.len() < 8 && !trending.iter().any(|x: &YtTrack| x.id == id) {
+                    trending.push(track);
+                } else if is_new && new_rel.len() < 8 && !new_rel.iter().any(|x: &YtTrack| x.id == id) {
+                    new_rel.push(track);
+                }
+            } else if let Some(m) = it.get("musicTwoRowItemRenderer") {
+                let id = m
+                    .pointer("/navigationEndpoint/watchEndpoint/videoId")
+                    .or_else(|| m.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !valid_yt_id(id) {
+                    continue;
+                }
+                let title = m
+                    .pointer("/title/runs/0/text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if title.is_empty() || is_non_music_title(&title) {
+                    continue;
+                }
+                let sub = m.pointer("/subtitle/runs").and_then(|v| v.as_array());
+                let artist = sub
+                    .and_then(|runs| runs.first())
+                    .and_then(|r| r.get("text"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("YouTube Music")
+                    .trim()
+                    .to_string();
+                let plays = sub
+                    .map(|runs| {
+                        runs.iter()
+                            .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                            .find(|s| s.contains("view") || s.contains("play"))
+                            .map(parse_count)
+                            .unwrap_or(0)
+                    })
+                    .unwrap_or(0);
+                let cover = m
+                    .pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.last())
+                    .and_then(|t| t.get("url"))
+                    .and_then(|u| u.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+                let track = YtTrack {
+                    id: id.to_string(),
+                    title,
+                    artist,
+                    cover,
+                    plays,
+                    age_days: is_new.then_some(7),
+                    bucket: if is_trending { "trending" } else { "new" }.into(),
+                };
+                if is_trending && trending.len() < 8 && !trending.iter().any(|x: &YtTrack| x.id == id) {
+                    trending.push(track);
+                } else if is_new && new_rel.len() < 8 && !new_rel.iter().any(|x: &YtTrack| x.id == id) {
+                    new_rel.push(track);
+                }
+            }
+        }
+    }
+
+    trending.sort_by_key(|t| std::cmp::Reverse(t.plays));
+    new_rel.retain(|r| !trending.iter().any(|t| t.id == r.id));
+    new_rel.sort_by_key(|t| std::cmp::Reverse(t.plays));
+    trending.extend(new_rel);
+    Ok(trending)
 }
 
 pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, String> {
@@ -381,13 +885,22 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    // Primary: YouTube Music Songs-only shelf (pure studio tracks, zero reviews/reactions/vlogs).
-    if let Ok(mut songs) = ytm_query(q, YTM_SONGS_PARAM, 12, false) {
+    // Run studio Songs lookup + this-year New Releases lookup in parallel so search stays fast.
+    let (songs_res, recent_res) = std::thread::scope(|s| {
+        let h_songs = s.spawn(|| ytm_query(q, YTM_SONGS_PARAM, 14, false));
+        let h_recent = s.spawn(|| yt_recent_music(q, 6));
+        (
+            h_songs.join().unwrap_or_else(|_| Err("Songs thread failed".into())),
+            h_recent.join().unwrap_or_else(|_| Ok(Vec::new())),
+        )
+    });
+
+    if let Ok(mut songs) = songs_res {
         // Supplement with filtered YouTube Music Videos only when few official songs match (covers/remixes).
         if songs.len() < 4 {
             if let Ok(vids) = ytm_query(q, YTM_VIDEOS_PARAM, 8, true) {
                 for v in vids {
-                    if songs.len() >= 12 {
+                    if songs.len() >= 14 {
                         break;
                     }
                     if !songs.iter().any(|t| t.id == v.id) {
@@ -396,8 +909,9 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
                 }
             }
         }
-        if !songs.is_empty() {
-            return Ok(songs);
+        let recent = recent_res.unwrap_or_default();
+        if !songs.is_empty() || !recent.is_empty() {
+            return Ok(rank_trending_then_new(q, songs, recent));
         }
     }
 
@@ -440,13 +954,18 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
             .and_then(|x| x.as_str())
             .unwrap_or("YouTube")
             .to_string();
+        let plays = v.get("view_count").and_then(|x| x.as_u64()).unwrap_or(0);
         tracks.push(YtTrack {
             cover: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
             id: id.to_string(),
             title,
             artist,
+            plays,
+            age_days: None,
+            bucket: "trending".into(),
         });
     }
+    tracks.sort_by_key(|t| std::cmp::Reverse(t.plays));
     Ok(tracks)
 }
 
@@ -677,5 +1196,56 @@ mod tests {
         cmd.args(["/C", "echo hello"]);
         let out = output_with_timeout(cmd, 5).unwrap();
         assert!(String::from_utf8_lossy(&out).contains("hello"));
+    }
+
+    #[test]
+    fn count_age_and_duration_parsers() {
+        assert_eq!(parse_count("1.9B plays"), 1_900_000_000);
+        assert_eq!(parse_count("490M views"), 490_000_000);
+        assert_eq!(parse_count("245K plays"), 245_000);
+        assert_eq!(parse_count("12,345 views"), 12_345);
+        assert_eq!(parse_count("no numbers"), 0);
+
+        assert_eq!(parse_age_days("Streamed 5 hours ago"), Some(0));
+        assert_eq!(parse_age_days("10 days ago"), Some(10));
+        assert_eq!(parse_age_days("3 weeks ago"), Some(21));
+        assert_eq!(parse_age_days("2 months ago"), Some(60));
+        assert_eq!(parse_age_days("1 year ago"), Some(365));
+        assert_eq!(parse_age_days(""), None);
+
+        assert_eq!(parse_duration_secs("2:53"), Some(173));
+        assert_eq!(parse_duration_secs("1:02:10"), Some(3730));
+        assert_eq!(parse_duration_secs("bad"), None);
+    }
+
+    #[test]
+    fn ranks_trending_first_then_new_releases() {
+        let mk = |id: &str, title: &str, plays: u64, age: Option<u32>| YtTrack {
+            id: id.into(),
+            title: title.into(),
+            artist: "Artist".into(),
+            cover: String::new(),
+            plays,
+            age_days: age,
+            bucket: String::new(),
+        };
+        let songs = vec![
+            mk("s1", "Brand New Single", 10_000_000, None),
+            mk("s2", "Mega Hit", 490_000_000, None),
+            mk("s3", "Classic Hit", 300_000_000, None),
+            mk("s4", "Popular Track", 200_000_000, None),
+        ];
+        let recent = vec![
+            mk("v1", "Artist - Brand New Single (Official Audio)", 10_000_000, Some(10)),
+            mk("v2", "Artist - Fresh Drop (Official Audio)", 2_000_000, Some(3)),
+        ];
+        let ranked = rank_trending_then_new("artist", songs, recent);
+        assert_eq!(ranked[0].id, "s2"); // 490M trending first
+        assert_eq!(ranked[0].bucket, "trending");
+        assert_eq!(ranked[1].id, "s3"); // 300M second
+        assert_eq!(ranked[2].id, "s4"); // 200M third
+        // New releases right after trending, newest first (3 days before 10 days), deduplicated!
+        let new_ids: Vec<&str> = ranked.iter().filter(|t| t.bucket == "new").map(|t| t.id.as_str()).collect();
+        assert_eq!(new_ids, vec!["v2", "s1"]);
     }
 }

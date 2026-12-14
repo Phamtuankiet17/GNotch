@@ -71,6 +71,47 @@
           </div>
         </div>
 
+        <div id="share-box" hidden>
+          <div class="share-head">
+            <span class="share-title" data-i18n="shareTitle">Voice Chat Share</span>
+            <div class="share-head-acts">
+              <button id="share-toggle" class="share-state">OFF</button>
+              <button id="share-refresh" class="share-icon-btn" data-i18n-title="shareRefresh" title="Refresh audio devices">↻</button>
+              <button id="share-close" class="share-icon-btn" aria-label="Close">✕</button>
+            </div>
+          </div>
+
+          <div id="share-ready" hidden>
+            <label class="share-row">
+              <span data-i18n="shareVol">Teammate vol</span>
+              <input id="share-vol" type="range" min="0" max="1" step="0.01" value="0.7" aria-label="Teammate music volume">
+            </label>
+            <label class="share-row">
+              <span data-i18n="shareOut">Output</span>
+              <select id="share-sink"></select>
+            </label>
+            <label class="share-row share-check">
+              <input type="checkbox" id="share-mix-mic" checked>
+              <span data-i18n="shareMixMic">Mix my mic + auto-duck</span>
+            </label>
+            <label id="share-mic-row" class="share-row">
+              <span data-i18n="shareMic">My mic</span>
+              <select id="share-mic"></select>
+            </label>
+            <div class="share-tip muted" data-i18n="shareTip">In Discord / Messenger, pick CABLE Output as Mic &amp; disable Noise Suppression for clearest music.</div>
+          </div>
+
+          <div id="share-setup" hidden>
+            <div class="share-desc" data-i18n="shareSetupDesc">Install free VB-Cable so Discord, Messenger &amp; games can hear GNotch music.</div>
+            <div class="share-setup-acts">
+              <button id="share-install" class="share-primary" data-i18n="shareInstall">Install VB-Cable (Free)</button>
+              <button id="share-check" data-i18n="shareRefresh">Refresh</button>
+            </div>
+            <div class="share-tip muted" data-i18n="shareSetupSteps">1. Install VB-Cable &amp; click Refresh • 2. Set Mic = CABLE Output in Discord / Messenger</div>
+          </div>
+          <div id="share-msg" class="share-tip muted" hidden></div>
+        </div>
+
         <div id="player">
           <div class="now">
             <img id="cover" src="logo.png" class="logo-fallback" alt="">
@@ -92,6 +133,13 @@
             <button id="play" data-i18n-title="playPause" title="Play / Pause">▶</button>
             <button id="next" data-i18n-title="next" title="Next">⏭</button>
             <button id="rate-btn" class="rate-pill" data-i18n-title="speedTip" title="Playback speed (click / scroll / right-click = 1x)">1x</button>
+            <button id="share-btn" class="share-pill" data-i18n-title="shareTipBtn" title="Share music to Discord / Messenger (click: panel • right-click: ON/OFF)">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3z" fill="none" stroke="currentColor" stroke-width="2"/>
+                <path d="M19 11a7 7 0 0 1-14 0M12 18v3M8.5 21h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <span class="share-dot" aria-hidden="true"></span>
+            </button>
             <input id="vol" type="range" min="0" max="1" step="0.01" aria-label="Volume">
           </div>
         </div>
@@ -108,7 +156,15 @@
           <input id="mini-seek" class="glass-range" type="range" min="0" max="1000" value="0" aria-label="Progress">
           <div class="mini-times">
             <span id="mini-cur">0:00</span>
-            <button id="mini-rate" class="rate-pill mini-rate" data-i18n-title="speedTip" title="Playback speed (click / scroll / right-click = 1x)">1x</button>
+            <div class="mini-pills">
+              <button id="mini-rate" class="rate-pill mini-rate" data-i18n-title="speedTip" title="Playback speed (click / scroll / right-click = 1x)">1x</button>
+              <button id="mini-share" class="share-pill mini-share" data-i18n-title="shareMiniTip" title="Share music to Voice Chat (ON/OFF)">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3z" fill="none" stroke="currentColor" stroke-width="2.1"/>
+                  <path d="M18.5 11a6.5 6.5 0 0 1-13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+                </svg>
+              </button>
+            </div>
             <span id="mini-dur">0:00</span>
           </div>
         </div>
@@ -218,6 +274,7 @@
   </div>
 
   <audio id="audio" crossorigin="anonymous"></audio>
+  <audio id="share-out"></audio>
   <script src="audio-fx.js"></script>
   <script src="music.js"></script>
   <script src="main.js"></script>

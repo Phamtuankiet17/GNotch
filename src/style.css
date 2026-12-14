@@ -349,6 +349,30 @@ img.logo-fallback { object-fit: contain !important; background: #ffffff !importa
 .rate-pill.mini-rate {
   padding: 1px 6px; font-size: 9.5px;
 }
+.mini-pills { display: flex; align-items: center; gap: 3px; }
+.share-pill {
+  position: relative;
+  display: inline-grid; place-items: center;
+  padding: 4px 7px; border-radius: 99px;
+  background: var(--glass-surface);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--fg);
+}
+.share-pill svg { width: 13px; height: 13px; display: block; }
+.share-pill.mini-share { padding: 1.5px 5px; }
+.share-pill.mini-share svg { width: 10px; height: 10px; }
+.share-pill:hover { border-color: var(--accent-ring); }
+.share-pill.live {
+  background: var(--accent-grad); color: var(--accent-fg);
+  border-color: var(--accent-ring);
+  box-shadow: var(--accent-glow);
+}
+.share-dot {
+  display: none; position: absolute; top: 2px; right: 2px;
+  width: 5px; height: 5px; border-radius: 50%;
+  background: #4ade80; box-shadow: 0 0 6px #4ade80;
+}
+.share-pill.live .share-dot { display: block; animation: pulseDot 1.6s ease-in-out infinite; }
 .rate-pill:hover { border-color: var(--accent-ring); }
 .rate-pill.fast {
   background: var(--accent-grad); color: var(--accent-fg);
@@ -555,6 +579,13 @@ body.right .browser-slot { padding-left: 0; padding-right: 6px; }
   background: var(--accent-soft);
   border-color: var(--accent-ring);
 }
+.list li.list-sec {
+  pointer-events: none; cursor: default;
+  padding: 7px 6px 2px; border: 0; background: transparent;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.75px;
+  text-transform: uppercase; color: var(--muted);
+}
+.list li.list-sec:first-child { padding-top: 2px; }
 .list .txt { flex: 1; min-width: 0; }
 .list .t, .list .a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .list .a { color: var(--muted); font-size: 12px; }
@@ -585,9 +616,47 @@ body.right .browser-slot { padding-left: 0; padding-right: 6px; }
 .sys-btns { display: flex; gap: 3px; flex: none; }
 .sys-btns button { padding: 3px 6px; font-size: 11px; border-radius: 8px; }
 
+#share-box {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto;
+  padding: 7px 9px; border-radius: 12px;
+  background: var(--glass-recess);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex; flex-direction: column; gap: 5px;
+  font-size: 11.5px;
+}
+.share-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.share-title { font-weight: 600; font-size: 12px; }
+.share-head-acts { display: flex; align-items: center; gap: 4px; }
+.share-state {
+  padding: 2px 9px; border-radius: 99px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.4px;
+}
+.share-state.live {
+  background: #22c55e; color: #052e16; border-color: rgba(74, 222, 128, 0.7);
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.35);
+}
+.share-icon-btn { padding: 2px 6px; font-size: 11px; border-radius: 8px; }
+.share-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.share-row select { max-width: 210px; font-size: 11px; padding: 2px 6px; }
+.share-row input[type="range"] { flex: 1; max-width: 195px; accent-color: var(--accent); cursor: pointer; }
+.share-check { justify-content: flex-start; gap: 6px; cursor: pointer; }
+.share-check input { accent-color: var(--accent); cursor: pointer; margin: 0; }
+.share-desc { font-size: 11.5px; line-height: 1.35; }
+.share-setup-acts { display: flex; gap: 6px; }
+.share-primary {
+  flex: 1; padding: 5px 10px; border-radius: 9px; font-weight: 600; font-size: 11.5px;
+  background: var(--accent-grad); color: var(--accent-fg); border-color: var(--accent-ring);
+}
+.share-tip { font-size: 10.5px; line-height: 1.35; }
+
 #player {
+  flex: none;
   border-top: 1px solid rgba(255, 255, 255, 0.14);
   padding-top: 9px; display: flex; flex-direction: column; gap: 6px;
+}
+@media (max-height: 460px) {
+  .music-panel { padding: 9px; gap: 5px; }
+  #player { padding-top: 6px; gap: 4px; }
+  #share-box { max-height: 112px; padding: 6px 8px; gap: 4px; }
 }
 .now { display: flex; align-items: center; gap: 8px; }
 .now .meta { flex: 1; min-width: 0; }

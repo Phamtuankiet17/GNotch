@@ -98,6 +98,20 @@ fn get_display_status() -> Option<win::DisplayStatus> {
 }
 
 #[tauri::command]
+fn audio_outputs() -> win::AudioDevices {
+    win::list_audio_outputs()
+}
+
+#[tauri::command]
+async fn install_vbcable() -> Result<String, String> {
+    let setup = tauri::async_runtime::spawn_blocking(media::prepare_vbcable_installer)
+        .await
+        .map_err(|e| e.to_string())??;
+    win::launch_elevated(&setup)?;
+    Ok("launched".into())
+}
+
+#[tauri::command]
 fn set_display_mode(mode: String) -> Result<(), String> {
     let flag = match mode.as_str() {
         "internal" => "/internal",
@@ -213,6 +227,13 @@ async fn yt_search(app: AppHandle, query: String) -> Result<Vec<media::YtTrack>,
 }
 
 #[tauri::command]
+async fn yt_discover() -> Result<Vec<media::YtTrack>, String> {
+    tauri::async_runtime::spawn_blocking(media::yt_discover)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn yt_stream(app: AppHandle, id: String, force_ytdlp: Option<bool>) -> Result<String, String> {
     let dir = app.path().app_data_dir().ok();
     let force = force_ytdlp.unwrap_or(false);
@@ -245,7 +266,53 @@ async fn check_update(app: AppHandle) -> Result<String, String> {
     app.restart();
 }
 
+/// Clean up unused Edge WebView2 component/shader/oversized HTTP caches before WebView2 starts.
+/// Never touches `Default\Local Storage`, so settings, queue, favorites, and playlists stay intact.
+fn prune_webview_bloat() {
+    let Ok(local) = std::env::var("LOCALAPPDATA") else { return };
+    let eb = std::path::PathBuf::from(local).join(r"com.gnotch.app\EBWebView");
+    if !eb.is_dir() {
+        return;
+    }
+    for rel in [
+        "Subresource Filter",
+        "component_crx_cache",
+        "Speech Recognition",
+        "hyphen-data",
+        "GrShaderCache",
+        "ShaderCache",
+        "GraphiteDawnCache",
+        r"Default\GPUCache",
+        r"Default\DawnWebGPUCache",
+        r"Default\DawnGraphiteCache",
+        r"Default\Code Cache",
+    ] {
+        let p = eb.join(rel);
+        if p.is_dir() {
+            let _ = std::fs::remove_dir_all(&p);
+        }
+    }
+    // Clear oversized HTTP cache (e.g. old cached audio streams) once if it grew past 5 MB.
+    let cache = eb.join(r"Default\Cache");
+    if dir_size_bytes(&cache) > 5 * 1024 * 1024 {
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut sum = 0u64;
+    for e in rd.flatten() {
+        let p = e.path();
+        if let Ok(m) = e.metadata() {
+            sum = sum.saturating_add(if m.is_dir() { dir_size_bytes(&p) } else { m.len() });
+        }
+    }
+    sum
+}
+
 fn main() {
+    prune_webview_bloat();
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -261,11 +328,14 @@ fn main() {
             select_browser_tab,
             get_display_status,
             set_display_mode,
+            audio_outputs,
+            install_vbcable,
             search_local,
             system_media_info,
             system_media_cmd,
             yt_available,
             yt_search,
+            yt_discover,
             yt_stream,
             proxy_audio_url,
             app_version,
@@ -291,10 +361,9 @@ fn main() {
                     }
                 }
 
-                let data_dir = app.path().app_data_dir().ok();
-                std::thread::spawn(move || {
+                // Warm fast direct YouTube visitorData only (yt-dlp downloads lazily on fallback).
+                std::thread::spawn(|| {
                     let _ = media::warm_visitor_id();
-                    let _ = media::ensure_ytdlp(data_dir.as_deref());
                 });
 
                 if !is_dev_target {
@@ -354,7 +423,7 @@ fn main() {
                         std::thread::sleep(std::time::Duration::from_millis(1000));
                         win::keep_on_top(self_hwnd);
                         tick = tick.wrapping_add(1);
-                        if tick % 2 == 0 {
+                        if tick.is_multiple_of(2) {
                             if let Some(st) = win::display_status() {
                                 let key = (st.connected >= 2, st.mode.clone());
                                 if last_disp.as_ref() != Some(&key) {
