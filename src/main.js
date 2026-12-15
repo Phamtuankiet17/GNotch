@@ -250,7 +250,7 @@ function boundsFor(m) {
     case 'tabsBrowser': return [196, dockH];
     case 'display':     return [136, 220];
     case 'music':       return [436, 530];
-    case 'settings':    return [374, 492];
+    case 'settings':    return [374, 524];
     default:            return [74, dockH];
   }
 }
