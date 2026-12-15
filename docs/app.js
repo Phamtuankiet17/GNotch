@@ -62,6 +62,30 @@
     } catch { /* ignore */ }
   };
 
+  /* ---------- Responsive Mobile Navigation Drawer ---------- */
+  const menuBtn = $('#nav-menu-btn');
+  const navDrawer = $('#nav-drawer');
+  if (menuBtn && navDrawer) {
+    const setMenu = open => {
+      navDrawer.hidden = !open;
+      menuBtn.setAttribute('aria-expanded', String(open));
+    };
+    menuBtn.onclick = e => {
+      e.stopPropagation();
+      setMenu(navDrawer.hidden);
+    };
+    navDrawer.querySelectorAll('a').forEach(a => a.addEventListener('click', () => setMenu(false)));
+    document.addEventListener('click', e => {
+      if (!navDrawer.hidden && !navDrawer.contains(e.target) && !menuBtn.contains(e.target)) setMenu(false);
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !navDrawer.hidden) setMenu(false);
+    });
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 900 && !navDrawer.hidden) setMenu(false);
+    });
+  }
+
   /* ---------- Interactive GNotch Desktop Sandbox ---------- */
   const desk = $('#desk');
   const dHandle = $('#d-handle');
@@ -84,6 +108,7 @@
     dHandle.hidden = open;
     dShell.hidden = !open;
     dHint.style.opacity = open ? '0' : '1';
+    dHint.style.pointerEvents = open ? 'none' : 'auto';
     dStatus.textContent = open ? `GNotch • ${demoMode.toUpperCase()}` : 'GNotch • Tucked to edge';
   }
 
@@ -98,8 +123,13 @@
     dStatus.textContent = `GNotch • ${m === 'mini' ? 'Mini-Player' : m === 'tabs' ? 'Apps & Browser Tabs' : m === 'display' ? 'Display Switcher' : 'Settings'}`;
   }
 
+  if (window.matchMedia('(hover: none)').matches) {
+    const hintText = dHint.querySelector('span');
+    if (hintText) hintText.textContent = 'Tap here to try GNotch';
+  }
   dHandle.addEventListener('mouseenter', () => setDemoOpen(true));
   dHandle.onclick = () => setDemoOpen(true);
+  dHint.onclick = () => setDemoOpen(true);
   document.querySelectorAll('#d-dock .d-btn').forEach(b => {
     b.addEventListener('mouseenter', () => {
       if (b.dataset.dmode !== 'settings') setDemoMode(b.dataset.dmode);
@@ -130,10 +160,12 @@
     };
   });
   document.querySelectorAll('#d-tabs .d-rail:first-child .d-app').forEach(b => {
-    b.addEventListener('mouseenter', () => {
+    const selectTabApp = () => {
       document.querySelectorAll('#d-tabs .d-rail:first-child .d-app').forEach(x => x.classList.toggle('active', x === b));
       $('#d-btabs').hidden = b.id !== 'd-chrome';
-    });
+    };
+    b.addEventListener('mouseenter', selectTabApp);
+    b.addEventListener('click', selectTabApp);
   });
 
   $('#t-mon').onclick = () => {
