@@ -100,7 +100,7 @@ section[id] { scroll-margin-top: 76px; }
 }
 .btn:active { transform: scale(0.96); }
 .btn.sm { padding: 6px 13px; font-size: 13px; border-radius: 10px; }
-.btn.lg { padding: 12px 20px; font-size: 14.5px; }
+.btn.lg { padding: 11px 16px; font-size: 14px; }
 .btn.primary {
   background: var(--accent); color: var(--accent-ink); border-color: transparent;
   box-shadow: 0 6px 24px rgba(255, 255, 255, 0.14);
@@ -128,13 +128,13 @@ section[id] { scroll-margin-top: 76px; }
 h1 {
   margin: 0 0 18px;
   font-family: var(--font-display);
-  font-size: clamp(2.45rem, 4.8vw, 3.65rem);
-  line-height: 1.05;
+  font-size: clamp(2.15rem, 4.1vw, 3.2rem);
+  line-height: 1.07;
   letter-spacing: -0.04em;
   font-weight: 700;
 }
-.sub { margin: 0 0 26px; font-size: 16.5px; color: var(--muted); max-width: 48ch; }
-.cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.sub { margin: 0 0 26px; font-size: 16px; color: var(--muted); max-width: 48ch; }
+.cta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .meta-strip {
   margin-top: 14px; font-size: 12.5px; color: var(--muted);
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
@@ -384,6 +384,15 @@ details[open] summary::after { content: "−"; }
 details p { margin: 10px 0 0; color: var(--muted); font-size: 14.5px; }
 details b { color: var(--ink); }
 
+/* Final Conversion CTA */
+.final-cta { padding: 56px 0 68px; }
+.final-cta-box {
+  background: var(--surface); border: 1px solid var(--border-hi);
+  border-radius: 20px; padding: 36px 38px;
+}
+.final-cta-box h2 { margin: 0 0 12px; max-width: 24ch; }
+.final-cta-box .sub { margin: 0 0 24px; max-width: 54ch; }
+
 /* Footer */
 .footer { border-top: 1px solid var(--border); padding: 30px 0 42px; color: var(--muted); font-size: 13.5px; }
 .foot-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
@@ -429,6 +438,8 @@ details b { color: var(--ink); }
   .feat-grid { grid-template-columns: 1fr; gap: 24px; }
   .gal-card figcaption { padding: 15px 16px; }
   .info-box { padding: 18px; }
+  .final-cta { padding: 36px 0 46px; }
+  .final-cta-box { padding: 24px 20px; border-radius: 16px; }
   summary { font-size: 15px; }
   .footer { padding: 26px 0 34px; }
   .foot-inner { flex-direction: column; align-items: flex-start; gap: 12px; }
