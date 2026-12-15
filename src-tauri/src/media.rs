@@ -177,6 +177,8 @@ pub struct YtTrack {
     pub plays: u64,
     pub age_days: Option<u32>,
     pub bucket: String,
+    pub score: i32,
+    pub is_local: bool,
 }
 
 const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
@@ -291,16 +293,259 @@ const YTM_VIDEOS_PARAM: &str = "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D";
 // YouTube filter param: Videos uploaded this year (sorted by relevance).
 const YT_THIS_YEAR_VIDEO_PARAM: &str = "EgQIBRAB";
 
+fn region_cache() -> &'static Mutex<Option<String>> {
+    static REGION: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    REGION.get_or_init(|| Mutex::new(None))
+}
+
+fn valid_country_code(code: &str) -> Option<String> {
+    let trimmed = code.trim().to_ascii_uppercase();
+    if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_uppercase()) {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+fn parse_country_from_json(raw: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    for key in ["country", "country_code", "countryCode"] {
+        if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+            if let Some(cc) = valid_country_code(s) {
+                return Some(cc);
+            }
+        }
+    }
+    None
+}
+
+fn fetch_ip_country(url: &str) -> Option<String> {
+    let out = curl()
+        .args(["-fsSL", "--connect-timeout", "3", "--max-time", "4", url])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_country_from_json(&out.stdout)
+}
+
+/// Detect the user's 2-letter ISO country code from their public IP once per session.
+/// Falls back cleanly to "US" when offline so search never stalls.
+pub fn detect_user_region() -> String {
+    if let Ok(c) = region_cache().lock() {
+        if let Some(code) = c.as_ref() {
+            return code.clone();
+        }
+    }
+    let detected = fetch_ip_country("https://api.country.is/")
+        .or_else(|| fetch_ip_country("https://ipwho.is/?fields=success,country_code"));
+    if let Some(code) = detected {
+        if let Ok(mut c) = region_cache().lock() {
+            *c = Some(code.clone());
+        }
+        return code;
+    }
+    "US".into()
+}
+
+fn country_accept_language(gl: &str) -> &'static str {
+    match gl {
+        "VN" => "vi-VN,vi;q=0.9,en;q=0.7",
+        "JP" => "ja-JP,ja;q=0.9,en;q=0.7",
+        "KR" => "ko-KR,ko;q=0.9,en;q=0.7",
+        "TH" => "th-TH,th;q=0.9,en;q=0.7",
+        "ID" => "id-ID,id;q=0.9,en;q=0.7",
+        "CN" => "zh-CN,zh;q=0.9,en;q=0.7",
+        "TW" | "HK" => "zh-TW,zh;q=0.9,en;q=0.7",
+        "FR" => "fr-FR,fr;q=0.9,en;q=0.7",
+        "DE" | "AT" | "CH" => "de-DE,de;q=0.9,en;q=0.7",
+        "ES" | "MX" | "AR" | "CO" | "CL" => "es-ES,es;q=0.9,en;q=0.7",
+        "BR" | "PT" => "pt-BR,pt;q=0.9,en;q=0.7",
+        "IT" => "it-IT,it;q=0.9,en;q=0.7",
+        "RU" => "ru-RU,ru;q=0.9,en;q=0.7",
+        "TR" => "tr-TR,tr;q=0.9,en;q=0.7",
+        "IN" => "hi-IN,hi;q=0.9,en;q=0.8",
+        "PH" => "tl-PH,en-PH;q=0.9,en;q=0.8",
+        _ => "en-US,en;q=0.9",
+    }
+}
+
+/// Fold diacritics (Vietnamese + common Latin accents) into plain lowercase ASCII/Unicode tokens
+/// so "son tung" matches "Sơn Tùng M-TP" and "noi nay co anh" matches "Nơi Này Có Anh".
+fn fold_char(ch: char) -> char {
+    match ch {
+        'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ' | 'ắ' | 'ặ'
+        | 'ẳ' | 'ẵ' | 'ä' | 'å' | 'À' | 'Á' | 'Ạ' | 'Ả' | 'Ã' | 'Â' | 'Ầ' | 'Ấ' | 'Ậ' | 'Ẩ'
+        | 'Ẫ' | 'Ă' | 'Ằ' | 'Ắ' | 'Ặ' | 'Ẳ' | 'Ẵ' | 'Ä' | 'Å' => 'a',
+        'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' | 'ë' | 'È' | 'É' | 'Ẹ'
+        | 'Ẻ' | 'Ẽ' | 'Ê' | 'Ề' | 'Ế' | 'Ệ' | 'Ể' | 'Ễ' | 'Ë' => 'e',
+        'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' | 'î' | 'ï' | 'ı' | 'Ì' | 'Í' | 'Ị' | 'Ỉ' | 'Ĩ' | 'Î' | 'Ï'
+        | 'İ' => 'i',
+        'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ' | 'ớ' | 'ợ'
+        | 'ở' | 'ỡ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ọ' | 'Ỏ' | 'Õ' | 'Ô' | 'Ồ' | 'Ố' | 'Ộ' | 'Ổ'
+        | 'Ỗ' | 'Ơ' | 'Ờ' | 'Ớ' | 'Ợ' | 'Ở' | 'Ỡ' | 'Ö' | 'Ø' => 'o',
+        'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' | 'û' | 'ü' | 'Ù' | 'Ú'
+        | 'Ụ' | 'Ủ' | 'Ũ' | 'Ư' | 'Ừ' | 'Ứ' | 'Ự' | 'Ử' | 'Ữ' | 'Û' | 'Ü' => 'u',
+        'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' | 'ÿ' | 'Ỳ' | 'Ý' | 'Ỵ' | 'Ỷ' | 'Ỹ' | 'Ÿ' => 'y',
+        'đ' | 'Đ' => 'd',
+        'ñ' | 'Ñ' => 'n',
+        'ç' | 'Ç' => 'c',
+        'ş' | 'Ş' => 's',
+        'ğ' | 'Ğ' => 'g',
+        'ł' | 'Ł' => 'l',
+        _ => ch,
+    }
+}
+
+fn fold_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let fc = fold_char(ch);
+        if fc.is_alphanumeric() {
+            for lc in fc.to_lowercase() {
+                out.push(lc);
+            }
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn has_vietnamese_diacritic(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            'ă' | 'Ă' | 'â' | 'Â' | 'đ' | 'Đ' | 'ê' | 'Ê' | 'ô' | 'Ô' | 'ơ' | 'Ơ' | 'ư' | 'Ư'
+                | 'ạ' | 'Ạ' | 'ả' | 'Ả' | 'ấ' | 'Ấ' | 'ầ' | 'Ầ' | 'ẩ' | 'Ẩ' | 'ẫ' | 'Ẫ' | 'ậ' | 'Ậ'
+                | 'ắ' | 'Ắ' | 'ằ' | 'Ằ' | 'ẳ' | 'Ẳ' | 'ẵ' | 'Ẵ' | 'ặ' | 'Ặ' | 'ẹ' | 'Ẹ' | 'ẻ' | 'Ẻ'
+                | 'ẽ' | 'Ẽ' | 'ế' | 'Ế' | 'ề' | 'Ề' | 'ể' | 'Ể' | 'ễ' | 'Ễ' | 'ệ' | 'Ệ' | 'ỉ' | 'Ỉ'
+                | 'ị' | 'Ị' | 'ọ' | 'Ọ' | 'ỏ' | 'Ỏ' | 'ố' | 'Ố' | 'ồ' | 'Ồ' | 'ổ' | 'Ổ' | 'ỗ' | 'Ỗ'
+                | 'ộ' | 'Ộ' | 'ớ' | 'Ớ' | 'ờ' | 'Ờ' | 'ở' | 'Ở' | 'ỡ' | 'Ỡ' | 'ợ' | 'Ợ' | 'ụ' | 'Ụ'
+                | 'ủ' | 'Ủ' | 'ứ' | 'Ứ' | 'ừ' | 'Ừ' | 'ử' | 'Ử' | 'ữ' | 'Ữ' | 'ự' | 'Ự' | 'ỳ' | 'Ỳ'
+                | 'ỵ' | 'Ỵ' | 'ỷ' | 'Ỷ' | 'ỹ' | 'Ỹ'
+        )
+    })
+}
+
+fn text_matches_country_script(s: &str, gl: &str) -> bool {
+    match gl {
+        "VN" => has_vietnamese_diacritic(s),
+        "JP" => s.chars().any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x4E00..=0x9FFF)),
+        "KR" => s.chars().any(|c| matches!(c as u32, 0xAC00..=0xD7AF | 0x1100..=0x11FF)),
+        "TH" => s.chars().any(|c| matches!(c as u32, 0x0E00..=0x0E7F)),
+        "CN" | "TW" | "HK" => s.chars().any(|c| matches!(c as u32, 0x4E00..=0x9FFF)),
+        "RU" => s.chars().any(|c| matches!(c as u32, 0x0400..=0x04FF)),
+        "IN" => s.chars().any(|c| matches!(c as u32, 0x0900..=0x0D7F)),
+        "ES" | "MX" | "AR" | "CO" | "CL" => s.chars().any(|c| matches!(c, 'ñ' | 'Ñ' | 'á' | 'é' | 'í' | 'ó' | 'ú' | 'ü' | '¡' | '¿')),
+        "BR" | "PT" => s.chars().any(|c| matches!(c, 'ã' | 'Ã' | 'õ' | 'Õ' | 'ç' | 'Ç' | 'á' | 'é' | 'í' | 'ó' | 'ú' | 'â' | 'ê')),
+        "FR" => s.chars().any(|c| matches!(c, 'é' | 'è' | 'ê' | 'ë' | 'à' | 'â' | 'ç' | 'ù' | 'û' | 'ô' | 'œ')),
+        "DE" | "AT" | "CH" => s.chars().any(|c| matches!(c, 'ä' | 'ö' | 'ü' | 'ß' | 'Ä' | 'Ö' | 'Ü')),
+        "TR" => s.chars().any(|c| matches!(c, 'ğ' | 'Ğ' | 'ı' | 'İ' | 'ş' | 'Ş' | 'ç' | 'ö' | 'ü')),
+        _ => false,
+    }
+}
+
+fn query_matches_country(query: &str, gl: &str) -> bool {
+    if text_matches_country_script(query, gl) {
+        return true;
+    }
+    let folded = fold_text(query);
+    let toks: Vec<&str> = folded.split_whitespace().collect();
+    if toks.is_empty() {
+        return false;
+    }
+    match gl {
+        "VN" => {
+            const VN_STRONG: &[&str] = &[
+                "nhac", "vpop", "vinahouse", "bolero", "viet", "vietnam", "sontung", "hieuthuhai",
+                "tlinh", "denvau", "quynh", "phuc", "minzy", "soobin", "datkaa", "binz", "karik",
+                "rhymastic", "justatee", "obito", "buitruonglinh", "khong", "nhung", "thuong",
+                "nguoi", "chuyen", "buon", "quen", "khoc", "tinh", "chung", "ngay", "troi",
+                "trai", "hien", "muon", "chay", "khuc", "tuyen", "lien",
+            ];
+            const VN_COMMON: &[&str] = &[
+                "anh", "em", "yeu", "nho", "mua", "dem", "mot", "hai", "ba", "cua", "tai", "noi",
+                "nay", "co", "di", "ve", "ra", "vao", "lam", "tim", "dau", "sao", "con", "roi",
+                "het", "khi", "nao", "bao", "gio", "ben", "xa", "gan", "hoa", "no", "mau", "pho",
+                "xuan", "ha", "thu", "dong", "son", "tung", "den", "vau", "vu", "mck", "tre",
+                "xua", "cu", "moi", "hay", "nhat", "ban", "hat", "bai", "ca", "khuc", "chi",
+                "minh", "ta", "ai", "do", "se", "cho", "doi", "tay", "nhau", "duoc", "mat",
+                "nham", "mo", "giac", "mong", "dep", "lang", "tham", "sai", "gon", "hanoi",
+            ];
+            if toks.iter().any(|t| VN_STRONG.contains(t)) {
+                return true;
+            }
+            let hits = toks.iter().filter(|t| VN_COMMON.contains(t)).count();
+            // Single unambiguous Vietnamese word ("em", "anh", "yeu", "nho") or >=2 Vietnamese tokens.
+            (toks.len() == 1 && matches!(toks[0], "em" | "anh" | "yeu" | "nho" | "buon" | "mua" | "tinh" | "mck" | "vu"))
+                || hits >= 2
+                || (toks.len() >= 2 && hits * 2 >= toks.len())
+        }
+        "JP" => toks.iter().any(|t| matches!(*t, "jpop" | "anime" | "vocaloid" | "citypop" | "utaite")),
+        "KR" => toks.iter().any(|t| matches!(*t, "kpop" | "kdrama" | "trot")),
+        "TH" => toks.iter().any(|t| matches!(*t, "tpop" | "thai" | "lukthung")),
+        "ID" => {
+            const ID_WORDS: &[&str] = &["lagu", "musik", "dangdut", "koplo", "galau", "cinta", "rindu", "indo", "aku", "kamu", "hati"];
+            toks.iter().any(|t| ID_WORDS.contains(t))
+        }
+        "IN" => toks.iter().any(|t| matches!(*t, "bollywood" | "hindi" | "punjabi" | "tamil" | "telugu" | "desi" | "bhojpuri")),
+        "ES" | "MX" | "AR" | "CO" | "CL" => toks.iter().any(|t| matches!(*t, "musica" | "reggaeton" | "bachata" | "cumbia" | "corridos" | "salsa")),
+        "BR" | "PT" => toks.iter().any(|t| matches!(*t, "sertanejo" | "pagode" | "forro" | "mpb" | "funk" | "bossa")),
+        "FR" => toks.iter().any(|t| matches!(*t, "chanson" | "musique" | "francais")),
+        "DE" | "AT" | "CH" => toks.iter().any(|t| matches!(*t, "deutschrap" | "schlager" | "musik")),
+        "TR" => toks.iter().any(|t| matches!(*t, "turkce" | "sarki" | "arabesk")),
+        _ => false,
+    }
+}
+
+fn wants_long_mix(query: &str) -> bool {
+    let f = fold_text(query);
+    const MIX_HINTS: &[&str] = &[
+        "playlist", "mix", "nonstop", "lien khuc", "lk ", "tuyen tap", "full album",
+        "medley", "mashup", "lofi", "nhac tre", "nhac buon", "nhac chill", "nhac remix",
+        "nhac vang", "bolero", "top 10", "top 20", "top 30", "1 hour", "1 gio",
+    ];
+    MIX_HINTS.iter().any(|k| f.contains(k))
+}
+
 fn is_non_music_title(title: &str) -> bool {
     let t = title.to_lowercase();
-    const BLOCK: &[&str] = &[
+    let f = fold_text(title);
+    const BLOCK_RAW: &[&str] = &[
         "review", "reaction", "react ", "phản ứng", "phân tích", "bình luận",
         "giải thích", "interview", "phỏng vấn", "podcast", "vlog", "unboxing",
         "trailer", "teaser", "behind the scenes", "hậu trường", "tutorial",
         "hướng dẫn", "gameplay", "highlights", "tin tức", "drama", "full movie",
         "phim ", "tập ", "episode", "making of", "documentary", "#shorts", "leak)",
+        "bóc phốt", "scandal", "gây sốt mxh", "hết thời", "cột mốc này", "blv ",
+        "talkshow", "tóm tắt", "bất ngờ xuất hiện", "nhận xét", "đánh giá",
+        "e! news", "entertainment tonight", "tmz", "access hollywood", "inside edition",
+        "paparazzi", "red carpet", "gossip", "breaking news", "stuns in",
+        "birthday outing", "christmas party", "khiến fan", "ai cũng hóng",
     ];
-    BLOCK.iter().any(|w| t.contains(w))
+    const BLOCK_FOLD: &[&str] = &[
+        "reaction", "review", "podcast", "interview", "vlog", "gameplay", "unboxing",
+        "gay sot", "het thoi", "cot moc", "boc phot", "tin tuc", "binh luan",
+        "phan tich", "phan ung", "hau truong", "huong dan", "phong van", "talkshow",
+        "entertainment tonight", "e news", "tmz", "paparazzi", "gossip",
+        "ai cung hong", "khien fan", "showbiz", "sao viet", "kenh14", "saostar",
+        "yan news", "cong dong mang", "netizen", "bat ngo", "tiet lo",
+    ];
+    BLOCK_RAW.iter().any(|w| t.contains(w)) || BLOCK_FOLD.iter().any(|w| f.contains(w))
+}
+
+fn looks_like_music_video(title: &str, artist: &str) -> bool {
+    let f = fold_text(&format!("{title} {artist}"));
+    const MUSIC_HINTS: &[&str] = &[
+        "official music video", "official video", "official audio", "official mv",
+        "lyric video", "lyrics", "visualizer", "audio", "music video", "music", "mv",
+        "prod", "ft ", "feat", "remix", "cover", "acoustic", "live session", "studio",
+        "nhac", "ca khuc", "bai hat", "rap", "ballad", "lofi", "bolero", "nonstop",
+        "vevo", "records", "topic", "song", "album", "ost", "soundtrack",
+    ];
+    MUSIC_HINTS.iter().any(|h| f.contains(h))
 }
 
 /// Parse human count strings like "1.9B plays", "490M views", "245K plays", "12,345 views".
@@ -366,7 +611,8 @@ fn parse_duration_secs(raw: &str) -> Option<u32> {
     }
 }
 
-/// Normalize song titles so studio YTM tracks match their official YouTube video equivalents.
+/// Normalize song titles (diacritic-folded, brackets removed) so studio YTM tracks match
+/// their official YouTube video equivalents cleanly.
 fn norm_title(s: &str) -> String {
     let mut cleaned = String::with_capacity(s.len());
     let mut depth = 0u8;
@@ -374,22 +620,14 @@ fn norm_title(s: &str) -> String {
         match ch {
             '(' | '[' => depth = depth.saturating_add(1),
             ')' | ']' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => {
-                if ch.is_alphanumeric() || ch.is_whitespace() {
-                    for lc in ch.to_lowercase() {
-                        cleaned.push(lc);
-                    }
-                } else {
-                    cleaned.push(' ');
-                }
-            }
+            _ if depth == 0 => cleaned.push(ch),
             _ => {}
         }
     }
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    fold_text(&cleaned)
 }
 
-fn post_json(url: &str, origin: &str, payload: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
+fn post_json(url: &str, origin: &str, accept_lang: &str, payload: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
     let mut child = curl()
         .args([
             "-fsSL",
@@ -401,6 +639,8 @@ fn post_json(url: &str, origin: &str, payload: &str, timeout_secs: u64) -> Resul
             "Content-Type: application/json; charset=utf-8",
             "-H",
             &format!("Origin: {origin}"),
+            "-H",
+            &format!("Accept-Language: {accept_lang}"),
             "--data-binary",
             "@-",
             url,
@@ -421,14 +661,14 @@ fn post_json(url: &str, origin: &str, payload: &str, timeout_secs: u64) -> Resul
     Ok(out.stdout)
 }
 
-fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Result<Vec<YtTrack>, String> {
+fn ytm_query(query: &str, gl: &str, params: &str, limit: usize, filter_titles: bool, allow_long: bool) -> Result<Vec<YtTrack>, String> {
     let payload = serde_json::json!({
         "context": {
             "client": {
                 "clientName": "WEB_REMIX",
                 "clientVersion": "1.20260101.01.00",
                 "hl": "en",
-                "gl": "VN"
+                "gl": gl
             }
         },
         "query": query,
@@ -436,7 +676,7 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
     })
     .to_string();
 
-    let body = post_json(YTM_SEARCH_URL, "https://music.youtube.com", &payload, 10)?;
+    let body = post_json(YTM_SEARCH_URL, "https://music.youtube.com", country_accept_language(gl), &payload, 10)?;
     let root: serde_json::Value =
         serde_json::from_slice(&body).map_err(|_| "Invalid YouTube Music response")?;
     let shelves = root
@@ -446,6 +686,7 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
         return Ok(Vec::new());
     };
 
+    let max_dur = if allow_long { 7200 } else { 780 };
     let mut tracks = Vec::new();
     for shelf in shelves {
         let Some(items) = shelf.pointer("/musicShelfRenderer/contents").and_then(|v| v.as_array()) else {
@@ -491,6 +732,20 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "YouTube Music".into());
 
+            // Skip long multi-song compilations/playlists unless the user asked for a mix/playlist.
+            if let Some(runs) = col1_runs {
+                let dur = runs
+                    .iter()
+                    .filter_map(|r| r.get("text").and_then(|x| x.as_str()))
+                    .filter_map(parse_duration_secs)
+                    .next_back();
+                if let Some(d) = dur {
+                    if d < 35 || d > max_dur {
+                        continue;
+                    }
+                }
+            }
+
             // Parse play/view count from flexColumns[2] ("490M plays") or col1 tail ("10M views").
             let col2_text = m
                 .pointer("/flexColumns/2/musicResponsiveListItemFlexColumnRenderer/text/runs/0/text")
@@ -527,6 +782,8 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
                     plays,
                     age_days: None,
                     bucket: String::new(),
+                    score: 0,
+                    is_local: false,
                 });
             }
         }
@@ -534,23 +791,24 @@ fn ytm_query(query: &str, params: &str, limit: usize, filter_titles: bool) -> Re
     Ok(tracks)
 }
 
-/// Fetch fresh music releases (uploaded this year) matching the user's query with real publish age.
-fn yt_recent_music(query: &str, limit: usize) -> Result<Vec<YtTrack>, String> {
+/// Fetch fresh music releases (uploaded this year) matching the user's exact query in their IP region.
+/// Never appends English-only suffixes so Vietnamese / Japanese / Korean / local MVs surface cleanly.
+fn yt_recent_music(query: &str, gl: &str, limit: usize, allow_long: bool) -> Result<Vec<YtTrack>, String> {
     let payload = serde_json::json!({
         "context": {
             "client": {
                 "clientName": "WEB",
                 "clientVersion": "2.20260101.00.00",
                 "hl": "en",
-                "gl": "VN"
+                "gl": gl
             }
         },
-        "query": format!("{query} official audio"),
+        "query": query,
         "params": YT_THIS_YEAR_VIDEO_PARAM
     })
     .to_string();
 
-    let body = post_json(YT_SEARCH_URL, "https://www.youtube.com", &payload, 6)?;
+    let body = post_json(YT_SEARCH_URL, "https://www.youtube.com", country_accept_language(gl), &payload, 6)?;
     let root: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "Bad JSON")?;
     let sections = root
         .pointer("/contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents")
@@ -559,6 +817,7 @@ fn yt_recent_music(query: &str, limit: usize) -> Result<Vec<YtTrack>, String> {
         return Ok(Vec::new());
     };
 
+    let max_dur = if allow_long { 7200 } else { 720 };
     let mut out = Vec::new();
     for sec in sections {
         let Some(items) = sec.pointer("/itemSectionRenderer/contents").and_then(|v| v.as_array()) else {
@@ -582,9 +841,24 @@ fn yt_recent_music(query: &str, limit: usize) -> Result<Vec<YtTrack>, String> {
             if title.is_empty() || is_non_music_title(&title) {
                 continue;
             }
+            let artist = v
+                .pointer("/ownerText/runs/0/text")
+                .and_then(|x| x.as_str())
+                .unwrap_or("YouTube")
+                .trim()
+                .to_string();
+            if is_non_music_title(&artist) {
+                continue;
+            }
+            if !allow_long {
+                let tf = fold_text(&title);
+                if tf.contains("playlist") || tf.contains("tuyen tap") || tf.contains("full album") {
+                    continue;
+                }
+            }
             let dur_str = v.pointer("/lengthText/simpleText").and_then(|x| x.as_str()).unwrap_or("");
             let Some(dur) = parse_duration_secs(dur_str) else { continue };
-            if !(45..=900).contains(&dur) {
+            if dur < 45 || dur > max_dur {
                 continue;
             }
             let pub_str = v.pointer("/publishedTimeText/simpleText").and_then(|x| x.as_str()).unwrap_or("");
@@ -598,12 +872,6 @@ fn yt_recent_music(query: &str, limit: usize) -> Result<Vec<YtTrack>, String> {
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
             let plays = parse_count(views_str);
-            let artist = v
-                .pointer("/ownerText/runs/0/text")
-                .and_then(|x| x.as_str())
-                .unwrap_or("YouTube")
-                .trim()
-                .to_string();
             if !out.iter().any(|t: &YtTrack| t.id == id) {
                 out.push(YtTrack {
                     id: id.to_string(),
@@ -612,7 +880,9 @@ fn yt_recent_music(query: &str, limit: usize) -> Result<Vec<YtTrack>, String> {
                     cover: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
                     plays,
                     age_days: Some(age),
-                    bucket: "new".into(),
+                    bucket: String::new(),
+                    score: 0,
+                    is_local: false,
                 });
             }
         }
@@ -620,16 +890,59 @@ fn yt_recent_music(query: &str, limit: usize) -> Result<Vec<YtTrack>, String> {
     Ok(out)
 }
 
-/// Arrange search matches into Trending (highest popularity & query match) first,
-/// followed by New Releases (newest uploaded tracks matching the query).
-fn rank_trending_then_new(query: &str, mut songs: Vec<YtTrack>, recent: Vec<YtTrack>) -> Vec<YtTrack> {
-    let qn = norm_title(query);
-    let mut extras = Vec::new();
+fn track_is_local_country(t: &YtTrack, qf: &str, gl: &str, local_query: bool) -> bool {
+    if text_matches_country_script(&t.title, gl) || text_matches_country_script(&t.artist, gl) {
+        return true;
+    }
+    if local_query && !qf.is_empty() {
+        let af = fold_text(&t.artist);
+        let tf = fold_text(&t.title);
+        // Catch local artists releasing English-titled tracks (e.g. "HIEUTHUHAI - Exit Sign", "MONO - Waiting For You").
+        if af == qf || (qf.len() >= 3 && af.contains(qf)) || (af.len() >= 3 && qf.contains(&af)) {
+            return true;
+        }
+        let qtoks: Vec<&str> = qf.split_whitespace().collect();
+        if qtoks.len() >= 2 && qtoks.iter().all(|tok| tf.contains(tok) || af.contains(tok)) {
+            return true;
+        }
+    }
+    false
+}
 
-    // Enrich clean YTM studio tracks with release age from recent matches instead of duplicating.
-    for r in recent {
+/// Rank YouTube Music + recent YouTube releases like YouTube's search engine:
+/// 1) Country-local priority when the query matches the user's IP country/language.
+/// 2) Most relevant AND newest tracks first, cascading cleanly to classics and less relevant matches at the bottom.
+fn rank_youtube_results(
+    query: &str,
+    gl: &str,
+    songs: Vec<YtTrack>,
+    recent: Vec<YtTrack>,
+) -> Vec<YtTrack> {
+    let qf = fold_text(query);
+    let qtoks: Vec<&str> = qf.split_whitespace().collect();
+
+    // Detect whether this query belongs to the user's IP country via either the query itself
+    // or consensus of YouTube's top regional results (catches ASCII local artist names like "mck", "hieuthuhai").
+    let top_script_hits = songs
+        .iter()
+        .take(5)
+        .chain(recent.iter().take(3))
+        .filter(|t| text_matches_country_script(&t.title, gl) || text_matches_country_script(&t.artist, gl))
+        .count();
+    let local_mode = query_matches_country(query, gl) || top_script_hits >= 2;
+
+    // Candidate = (track, yt_rank, is_studio_ytm)
+    let mut pool: Vec<(YtTrack, usize, bool)> = songs
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| (t, i, true))
+        .collect();
+
+    // Merge recent YouTube releases: enrich matching clean YTM studio tracks with exact publish age,
+    // and add brand-new MVs/singles not yet in YTM Songs (only if they look like genuine music).
+    for (ri, r) in recent.into_iter().enumerate() {
         let rn = norm_title(&r.title);
-        if let Some(existing) = songs.iter_mut().find(|s| {
+        if let Some((existing, _, _)) = pool.iter_mut().find(|(s, _, _)| {
             if s.id == r.id {
                 return true;
             }
@@ -642,88 +955,130 @@ fn rank_trending_then_new(query: &str, mut songs: Vec<YtTrack>, recent: Vec<YtTr
             if r.plays > existing.plays {
                 existing.plays = r.plays;
             }
-        } else {
-            extras.push(r);
+        } else if looks_like_music_video(&r.title, &r.artist) {
+            pool.push((r, ri, false));
         }
     }
 
-    let title_hit = |t: &YtTrack| -> bool {
-        if qn.len() < 2 {
-            return false;
-        }
-        let tn = norm_title(&t.title);
-        tn == qn || tn.contains(&qn)
-    };
+    let mut scored: Vec<(YtTrack, i32)> = pool
+        .into_iter()
+        .map(|(mut t, yt_rank, is_studio)| {
+            let tf = norm_title(&t.title);
+            let tf_full = fold_text(&t.title);
+            let af = fold_text(&t.artist);
+            let combined = format!("{tf_full} {af}");
 
-    // Split into Trending (top hits / direct title matches) and New Releases (recent <= 365 days).
-    let mut trending: Vec<YtTrack> = Vec::new();
-    let mut new_rel: Vec<YtTrack> = Vec::new();
+            // A. Query relevance (dominant signal, diacritic-insensitive across title + artist).
+            let mut rel: f64 = 0.0;
+            let exact_title = !qf.is_empty() && (tf == qf || tf_full == qf);
+            let exact_artist = !qf.is_empty()
+                && (af == qf
+                    || (qf.len() >= 3 && af.starts_with(&qf))
+                    || (qtoks.len() >= 2 && af.contains(&qf)));
+            let title_contains = qf.len() >= 2 && (tf.contains(&qf) || tf_full.contains(&qf));
+            let artist_contains = qf.len() >= 2 && af.contains(&qf);
 
-    // Sort studio tracks by exact title match first, then highest play count (most trending first).
-    songs.sort_by(|a, b| {
-        title_hit(b)
-            .cmp(&title_hit(a))
-            .then_with(|| b.plays.cmp(&a.plays))
+            if exact_title {
+                rel += 125.0;
+            } else if exact_artist {
+                rel += 108.0;
+            } else if title_contains {
+                rel += 96.0;
+            } else if artist_contains {
+                rel += 88.0;
+            }
+
+            let matched_toks = qtoks
+                .iter()
+                .filter(|tok| combined.split_whitespace().any(|w| w == **tok || (tok.len() >= 3 && w.starts_with(**tok))))
+                .count();
+            let ratio = if qtoks.is_empty() { 0.0 } else { matched_toks as f64 / qtoks.len() as f64 };
+            rel += ratio * 70.0;
+
+            if !qtoks.is_empty() && matched_toks == 0 && !title_contains && !artist_contains {
+                rel -= 120.0;
+            } else if qtoks.len() >= 2 && ratio < 0.5 && !title_contains && !artist_contains {
+                rel -= 65.0;
+            }
+
+            // Preserve YouTube's own relevance order signal.
+            let rank_bonus = if is_studio {
+                (40i32 - (yt_rank as i32) * 3).max(0) as f64
+            } else {
+                (32i32 - (yt_rank as i32) * 3).max(0) as f64
+            };
+            rel += rank_bonus;
+
+            // B. Recency boost: newest relevant tracks always rise to the top!
+            let recency: f64 = if rel >= 55.0 {
+                match t.age_days {
+                    Some(d) if d <= 14 => 64.0,
+                    Some(d) if d <= 45 => 52.0,
+                    Some(d) if d <= 120 => 40.0,
+                    Some(d) if d <= 240 => 28.0,
+                    Some(d) if d <= 365 => 18.0,
+                    Some(d) if d <= 730 => 8.0,
+                    _ => 0.0,
+                }
+            } else {
+                0.0
+            };
+
+            // C. Logarithmic popularity (keeps big hits strong without letting 10-year-old hits crush new drops).
+            let pop = if t.plays > 0 { ((t.plays as f64) + 1.0).log10() * 4.5 } else { 0.0 };
+
+            // D. IP Country match boost / foreign noise suppression when query is local to user's country.
+            let is_local = track_is_local_country(&t, &qf, gl, local_mode);
+            t.is_local = is_local;
+            let geo_bonus = if local_mode {
+                if is_local { 55.0 } else { -95.0 }
+            } else {
+                0.0
+            };
+
+            let studio_bonus = if is_studio { 22.0 } else { 0.0 };
+            let total = (rel + recency + pop + geo_bonus + studio_bonus).round() as i32;
+            t.score = total;
+            t.bucket.clear();
+            (t, total)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.age_days.unwrap_or(9999).cmp(&b.0.age_days.unwrap_or(9999)))
+            .then_with(|| b.0.plays.cmp(&a.0.plays))
     });
 
-    // Reserve recent non-exact-title studio tracks (when enough top hits exist) for New Releases,
-    // while keeping top mega-hits and exact song title matches right in Trending.
-    let top_plays = songs.first().map(|s| s.plays).unwrap_or(0);
-    for mut s in songs {
-        let is_fresh = s.age_days.is_some_and(|d| d <= 365);
-        let is_exact = title_hit(&s);
-        let is_top_hit = top_plays > 0 && s.plays >= top_plays / 3;
-        if is_fresh && !is_exact && !is_top_hit && trending.len() >= 3 {
-            s.bucket = "new".into();
-            new_rel.push(s);
-        } else if trending.len() < 8 {
-            s.bucket = "trending".into();
-            trending.push(s);
-        } else if is_fresh {
-            s.bucket = "new".into();
-            new_rel.push(s);
-        } else {
-            s.bucket = "trending".into();
-            trending.push(s);
+    // When searching in the user's own country language and enough local results exist,
+    // keep local-country music cleanly ahead and drop unrelated foreign noise.
+    if local_mode {
+        let local_count = scored.iter().filter(|(t, s)| t.is_local && *s >= 40).count();
+        if local_count >= 5 {
+            scored.retain(|(t, s)| t.is_local || *s >= 140);
         }
     }
 
-    for mut r in extras {
-        if new_rel.len() >= 6 {
-            break;
-        }
-        r.bucket = "new".into();
-        new_rel.push(r);
-    }
-
-    // New Releases sorted newest first, then by views.
-    new_rel.sort_by(|a, b| {
-        a.age_days
-            .unwrap_or(999)
-            .cmp(&b.age_days.unwrap_or(999))
-            .then_with(|| b.plays.cmp(&a.plays))
-    });
-
-    trending.extend(new_rel);
-    trending
+    scored.into_iter().take(18).map(|(t, _)| t).collect()
 }
 
-/// Live Trending + New Releases recommendations from YouTube Music Explore (for empty search state).
+/// Live Trending + New Releases recommendations from YouTube Music Explore localized to user's IP country.
 pub fn yt_discover() -> Result<Vec<YtTrack>, String> {
+    let gl = detect_user_region();
     let payload = serde_json::json!({
         "context": {
             "client": {
                 "clientName": "WEB_REMIX",
                 "clientVersion": "1.20260101.01.00",
                 "hl": "en",
-                "gl": "VN"
+                "gl": gl
             }
         },
         "browseId": "FEmusic_explore"
     })
     .to_string();
 
-    let body = post_json(YTM_BROWSE_URL, "https://music.youtube.com", &payload, 8)?;
+    let body = post_json(YTM_BROWSE_URL, "https://music.youtube.com", country_accept_language(&gl), &payload, 8)?;
     let root: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "Bad Explore JSON")?;
     let shelves = root
         .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
@@ -806,6 +1161,8 @@ pub fn yt_discover() -> Result<Vec<YtTrack>, String> {
                     plays,
                     age_days: is_new.then_some(7),
                     bucket: if is_trending { "trending" } else { "new" }.into(),
+                    score: 0,
+                    is_local: true,
                 };
                 if is_trending && trending.len() < 8 && !trending.iter().any(|x: &YtTrack| x.id == id) {
                     trending.push(track);
@@ -863,6 +1220,8 @@ pub fn yt_discover() -> Result<Vec<YtTrack>, String> {
                     plays,
                     age_days: is_new.then_some(7),
                     bucket: if is_trending { "trending" } else { "new" }.into(),
+                    score: 0,
+                    is_local: true,
                 };
                 if is_trending && trending.len() < 8 && !trending.iter().any(|x: &YtTrack| x.id == id) {
                     trending.push(track);
@@ -885,10 +1244,14 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    // Run studio Songs lookup + this-year New Releases lookup in parallel so search stays fast.
+    let gl = detect_user_region();
+    let allow_long = wants_long_mix(q);
+
+    // Run studio Songs lookup + this-year regional releases lookup in parallel so search stays fast.
     let (songs_res, recent_res) = std::thread::scope(|s| {
-        let h_songs = s.spawn(|| ytm_query(q, YTM_SONGS_PARAM, 14, false));
-        let h_recent = s.spawn(|| yt_recent_music(q, 6));
+        let gl_ref = gl.as_str();
+        let h_songs = s.spawn(move || ytm_query(q, gl_ref, YTM_SONGS_PARAM, 16, true, allow_long));
+        let h_recent = s.spawn(move || yt_recent_music(q, gl_ref, 12, allow_long));
         (
             h_songs.join().unwrap_or_else(|_| Err("Songs thread failed".into())),
             h_recent.join().unwrap_or_else(|_| Ok(Vec::new())),
@@ -896,11 +1259,11 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
     });
 
     if let Ok(mut songs) = songs_res {
-        // Supplement with filtered YouTube Music Videos only when few official songs match (covers/remixes).
-        if songs.len() < 4 {
-            if let Ok(vids) = ytm_query(q, YTM_VIDEOS_PARAM, 8, true) {
+        // Supplement with filtered YouTube Music Videos when few official studio songs match (covers/remixes/viral MVs).
+        if songs.len() < 6 {
+            if let Ok(vids) = ytm_query(q, &gl, YTM_VIDEOS_PARAM, 10, true, allow_long) {
                 for v in vids {
-                    if songs.len() >= 14 {
+                    if songs.len() >= 16 {
                         break;
                     }
                     if !songs.iter().any(|t| t.id == v.id) {
@@ -911,7 +1274,7 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
         }
         let recent = recent_res.unwrap_or_default();
         if !songs.is_empty() || !recent.is_empty() {
-            return Ok(rank_trending_then_new(q, songs, recent));
+            return Ok(rank_youtube_results(q, &gl, songs, recent));
         }
     }
 
@@ -926,10 +1289,11 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
         "--skip-download",
         "--no-playlist",
         "--",
-        &format!("ytsearch12:{q} official audio"),
+        &format!("ytsearch12:{q}"),
     ]);
     let stdout = output_with_timeout(cmd, 30).map_err(|_| "YouTube search failed".to_string())?;
     let text = String::from_utf8_lossy(&stdout);
+    let max_dur = if allow_long { 7200.0 } else { 780.0 };
     let mut tracks = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
@@ -937,7 +1301,7 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
             continue;
         }
         let dur = v.get("duration").and_then(|x| x.as_f64()).unwrap_or(180.0);
-        if !(45.0..=900.0).contains(&dur) {
+        if !(45.0..=max_dur).contains(&dur) {
             continue;
         }
         let Some(id) = v.get("id").and_then(|x| x.as_str()) else { continue };
@@ -962,11 +1326,12 @@ pub fn yt_search(query: &str, data_dir: Option<&Path>) -> Result<Vec<YtTrack>, S
             artist,
             plays,
             age_days: None,
-            bucket: "trending".into(),
+            bucket: String::new(),
+            score: 0,
+            is_local: false,
         });
     }
-    tracks.sort_by_key(|t| std::cmp::Reverse(t.plays));
-    Ok(tracks)
+    Ok(rank_youtube_results(q, &gl, tracks, Vec::new()))
 }
 
 const YT_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
@@ -1219,33 +1584,85 @@ mod tests {
     }
 
     #[test]
-    fn ranks_trending_first_then_new_releases() {
-        let mk = |id: &str, title: &str, plays: u64, age: Option<u32>| YtTrack {
+    fn country_json_and_query_detection() {
+        assert_eq!(parse_country_from_json(br#"{"ip":"1.2.3.4","country":"vn"}"#).as_deref(), Some("VN"));
+        assert_eq!(parse_country_from_json(br#"{"success":true,"country_code":"JP"}"#).as_deref(), Some("JP"));
+        assert_eq!(parse_country_from_json(br#"{"country":"INVALID"}"#), None);
+
+        assert_eq!(fold_text("Sơn Tùng M-TP"), "son tung m tp");
+        assert_eq!(fold_text("Đừng Làm Trái Tim Anh Đau"), "dung lam trai tim anh dau");
+
+        assert!(query_matches_country("sơn tùng", "VN"));
+        assert!(query_matches_country("son tung", "VN"));
+        assert!(query_matches_country("nhac tre", "VN"));
+        assert!(query_matches_country("em", "VN"));
+        assert!(!query_matches_country("taylor swift", "VN"));
+        assert!(!query_matches_country("eminem", "VN"));
+        assert!(query_matches_country("夜に駆ける", "JP"));
+        assert!(query_matches_country("아이유", "KR"));
+    }
+
+    #[test]
+    fn ranks_newest_relevant_and_local_country_first() {
+        let mk = |id: &str, title: &str, artist: &str, plays: u64, age: Option<u32>| YtTrack {
             id: id.into(),
             title: title.into(),
-            artist: "Artist".into(),
+            artist: artist.into(),
             cover: String::new(),
             plays,
             age_days: age,
             bucket: String::new(),
+            score: 0,
+            is_local: false,
         };
         let songs = vec![
-            mk("s1", "Brand New Single", 10_000_000, None),
-            mk("s2", "Mega Hit", 490_000_000, None),
-            mk("s3", "Classic Hit", 300_000_000, None),
-            mk("s4", "Popular Track", 200_000_000, None),
+            mk("old1", "Nơi Này Có Anh", "Sơn Tùng M-TP", 490_000_000, None),
+            mk("new1", "SUPERCAR", "Sơn Tùng M-TP", 10_000_000, None),
+            mk("old2", "Âm Thầm Bên Em", "Sơn Tùng M-TP", 206_000_000, None),
+            mk("mid1", "Come My Way", "Sơn Tùng M-TP & Tyga", 48_000_000, None),
+            mk("old3", "Chúng Ta Của Hiện Tại", "Sơn Tùng M-TP", 157_000_000, None),
+            mk("for1", "Random Foreign Mega Hit", "Foreign Star", 900_000_000, None),
         ];
         let recent = vec![
-            mk("v1", "Artist - Brand New Single (Official Audio)", 10_000_000, Some(10)),
-            mk("v2", "Artist - Fresh Drop (Official Audio)", 2_000_000, Some(3)),
+            mk("mv1", "SON TUNG M-TP | SUPERCAR | OFFICIAL MUSIC VIDEO", "Sơn Tùng M-TP Official", 10_000_000, Some(11)),
+            mk("mv2", "SON TUNG M-TP x TYGA | COME MY WAY | OFFICIAL MUSIC VIDEO", "Sơn Tùng M-TP Official", 45_000_000, Some(180)),
         ];
-        let ranked = rank_trending_then_new("artist", songs, recent);
-        assert_eq!(ranked[0].id, "s2"); // 490M trending first
-        assert_eq!(ranked[0].bucket, "trending");
-        assert_eq!(ranked[1].id, "s3"); // 300M second
-        assert_eq!(ranked[2].id, "s4"); // 200M third
-        // New releases right after trending, newest first (3 days before 10 days), deduplicated!
-        let new_ids: Vec<&str> = ranked.iter().filter(|t| t.bucket == "new").map(|t| t.id.as_str()).collect();
-        assert_eq!(new_ids, vec!["v2", "s1"]);
+        let ranked = rank_youtube_results("son tung", "VN", songs, recent);
+        // Newest + relevant (SUPERCAR, 11 days) #1, recent hit (Come My Way, 180d) #2, classic mega-hit #3!
+        assert_eq!(ranked[0].id, "new1");
+        assert_eq!(ranked[1].id, "mid1");
+        assert_eq!(ranked[2].id, "old1");
+        // Unrelated foreign song (900M plays!) is filtered out for VN-local query!
+        assert!(!ranked.iter().any(|t| t.id == "for1"));
+
+        // Exact song title search puts that exact song at #1 even without Vietnamese diacritics!
+        let exact = rank_youtube_results(
+            "noi nay co anh",
+            "VN",
+            vec![
+                mk("new1", "SUPERCAR", "Sơn Tùng M-TP", 10_000_000, Some(11)),
+                mk("old1", "Nơi Này Có Anh", "Sơn Tùng M-TP", 490_000_000, None),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(exact[0].id, "old1");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_search_smoke() {
+        let gl = detect_user_region();
+        println!("Detected IP region: {gl}");
+        for q in ["son tung", "hieuthuhai", "noi nay co anh", "em", "nhac tre", "taylor swift"] {
+            let res = yt_search(q, None).expect("live search");
+            println!("\n=== LIVE QUERY: '{q}' ({} results) ===", res.len());
+            for (i, t) in res.iter().take(6).enumerate() {
+                println!(
+                    "  #{} [score={} local={} age={:?} plays={}] {} — {}",
+                    i + 1, t.score, t.is_local, t.age_days, t.plays, t.title, t.artist
+                );
+            }
+            assert!(!res.is_empty(), "empty results for {q}");
+        }
     }
 }

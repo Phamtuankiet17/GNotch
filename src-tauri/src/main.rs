@@ -366,9 +366,10 @@ fn main() {
                     }
                 }
 
-                // Warm fast direct YouTube visitorData only (yt-dlp downloads lazily on fallback).
+                // Warm fast direct YouTube visitorData and IP country region in background (0ms search latency).
                 std::thread::spawn(|| {
                     let _ = media::warm_visitor_id();
+                    let _ = media::detect_user_region();
                 });
 
                 if !is_dev_target {
