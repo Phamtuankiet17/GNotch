@@ -129,6 +129,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 #handle {
   position: relative;
   width: 10px; height: 146px;
+  max-height: calc(100vh - 8px);
   overflow: hidden;
   cursor: grab;
   touch-action: none;

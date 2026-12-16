@@ -533,10 +533,13 @@ $('#btn-tabs').onclick = () => {
 };
 
 // Square 3 (Display Switcher): shown only when 2+ physical monitors are connected.
+let lastDisplayMode = '';
 function applyDisplayStatus(st) {
   if (!st) return;
   const multi = st.connected >= 2;
   const changed = multi !== hasMultiDisplay;
+  const modeChanged = Boolean(st.mode) && Boolean(lastDisplayMode) && st.mode !== lastDisplayMode;
+  if (st.mode) lastDisplayMode = st.mode;
   hasMultiDisplay = multi;
   document.body.classList.toggle('has-multi-display', multi);
   $('#btn-display').hidden = !multi;
@@ -547,7 +550,7 @@ function applyDisplayStatus(st) {
     setMode('dock', true);
     return;
   }
-  if (changed) {
+  if (changed || modeChanged) {
     mainRailCtrl.update();
     browserRailCtrl.update();
     const key = mode === 'tabs' && browserTabsOpen ? 'tabsBrowser' : mode;
@@ -1475,5 +1478,6 @@ $('#quit').onclick = () => invoke('quit');
 /* ---------- start ---------- */
 applyLook();
 applyLang();
-finishCollapse();
-syncDisplayStatus();
+syncDisplayStatus().finally(() => {
+  if (mode === 'collapsed') finishCollapse();
+});

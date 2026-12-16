@@ -13,12 +13,13 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, BOOL, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS,
-    HANDLE, HWND, LPARAM, TRUE, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
+    HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW,
+    MonitorFromPoint, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Media::Audio::{waveOutGetDevCapsW, waveOutGetNumDevs, WAVEOUTCAPSW};
 use windows::Win32::System::Com::{
@@ -434,6 +435,79 @@ pub fn keep_on_top(hwnd: isize) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+    }
+}
+
+/// Atomically move, resize, and keep topmost in a single Win32 call so shrinking on a
+/// monitor edge in mixed-DPI setups never straddles an adjacent monitor and triggers a
+/// spurious WM_DPICHANGED rescale.
+pub fn set_window_bounds(hwnd: isize, x: i32, y: i32, w: i32, h: i32, show: bool) -> bool {
+    let h_wnd = HWND(hwnd as *mut c_void);
+    let flags = if show {
+        SWP_NOACTIVATE | SWP_SHOWWINDOW
+    } else {
+        SWP_NOACTIVATE
+    };
+    unsafe { SetWindowPos(h_wnd, HWND_TOPMOST, x, y, w, h, flags).is_ok() }
+}
+
+/// Read the window's live physical outer rect as `(x, y, width, height)`.
+pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    let h_wnd = HWND(hwnd as *mut c_void);
+    let mut r = RECT::default();
+    unsafe {
+        if GetWindowRect(h_wnd, &mut r).is_ok() {
+            Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        } else {
+            None
+        }
+    }
+}
+
+/// Read the WebView child window's live physical rect (WRY_WEBVIEW) to catch child/parent
+/// viewport desyncs after DPI or fullscreen display transitions.
+pub fn child_window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    let h_wnd = HWND(hwnd as *mut c_void);
+    unsafe {
+        let child = GetWindow(h_wnd, GW_CHILD).ok()?;
+        if child.0.is_null() {
+            return None;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(child, &mut r).is_ok() {
+            Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        } else {
+            None
+        }
+    }
+}
+
+/// Force Tao/Wry's WM_SIZE handler to re-sync the WebView2 controller bounds to `(w, h)`.
+pub fn notify_size(hwnd: isize, w: i32, h: i32) {
+    let h_wnd = HWND(hwnd as *mut c_void);
+    let lparam = ((h as usize & 0xFFFF) << 16) | (w as usize & 0xFFFF);
+    unsafe {
+        let _ = SendMessageW(h_wnd, WM_SIZE, WPARAM(SIZE_RESTORED as usize), LPARAM(lparam as isize));
+    }
+}
+
+/// Read the primary monitor's live physical work area as `(x, y, width, height)`.
+pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let hm = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if hm.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hm, &mut info).as_bool() {
+            let w = info.rcWork;
+            Some((w.left, w.top, w.right - w.left, w.bottom - w.top))
+        } else {
+            None
+        }
     }
 }
 
