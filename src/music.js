@@ -132,12 +132,21 @@ const Sources = {
 };
 const ORDER = ['local', 'youtube', 'audius', 'archive'];
 
-// Rank like YouTube search: most relevant & newest tracks first, respecting IP-country local priority,
-// cascading smoothly to classic hits and less relevant tracks at the bottom.
+function isRemixText(s) {
+  return /\b(remix|rmx|vinahouse|nonstop|mashup|viet\s*mix|vietmix|mixtape|nightcore|sped\s*up|speed\s*up|dj|edm)\b/i.test(String(s || ''));
+}
+
+// Rank with strict country + freshness separation (matching Rust yt_search):
+// 1) Local IP-country tracks strictly above foreign tracks.
+// 2) Newest & high-view tracks (<= 1 year, prioritizing popular remixes) strictly separated ABOVE
+//    older/classic tracks so old and new are never mixed together.
 function rankResults(items, q) {
   const qn = normKey(q);
   const qtoks = qn ? qn.split(' ').filter(Boolean) : [];
-  const hasLocalYt = items.some(t => t.source === 'youtube' && t.isLocal);
+  const ytLocalCount = items.filter(t => t.source === 'youtube' && t.isLocal).length;
+  const hasLocalYt = ytLocalCount > 0;
+  const remixQ = isRemixText(q);
+  const ytUsesTierScale = items.some(t => t.source === 'youtube' && Number.isFinite(t.score) && t.score >= 1000);
 
   const tokenMatchRatio = t => {
     if (!qtoks.length) return 1;
@@ -146,47 +155,59 @@ function rankResults(items, q) {
     return hits / qtoks.length;
   };
 
-  const computeScore = t => {
-    // Use Rust backend's geo+recency+relevance score when supplied by yt_search.
-    if (t.source === 'youtube' && Number.isFinite(t.score)) return t.score;
+  const computeRank = t => {
+    // Trust Rust backend's strict geo + recency + remix/view tiering for YouTube results.
+    if (t.source === 'youtube' && Number.isFinite(t.score)) {
+      const bucket = t.bucket || (t.ageDays != null && t.ageDays <= 365 ? 'new' : '');
+      return { score: t.score, bucket };
+    }
 
     const tn = normKey(t.title);
     const an = normKey(t.artist);
     const ratio = tokenMatchRatio(t);
-    let score = 0;
+    let inner = 0;
 
     if (qn.length >= 2) {
-      if (tn === qn) score += 120;
-      else if (an === qn || (qn.length >= 3 && an.startsWith(qn))) score += 102;
-      else if (tn.includes(qn)) score += 90;
-      else if (an.includes(qn)) score += 82;
+      if (tn === qn) inner += 120;
+      else if (an === qn || (qn.length >= 3 && an.startsWith(qn))) inner += 102;
+      else if (tn.includes(qn)) inner += 90;
+      else if (an.includes(qn)) inner += 82;
     }
-    score += ratio * 65;
-    if (qtoks.length >= 2 && ratio < 0.5 && !tn.includes(qn) && !an.includes(qn)) score -= 80;
+    inner += ratio * 65;
+    if (qtoks.length >= 2 && ratio < 0.5 && !tn.includes(qn) && !an.includes(qn)) inner -= 80;
 
-    // Recency boost only for genuinely relevant matches.
-    if (score >= 55 && t.ageDays != null) {
-      if (t.ageDays <= 14) score += 55;
-      else if (t.ageDays <= 45) score += 45;
-      else if (t.ageDays <= 120) score += 34;
-      else if (t.ageDays <= 240) score += 24;
-      else if (t.ageDays <= 365) score += 14;
+    const isFresh = t.ageDays != null && t.ageDays <= 365;
+    if (inner >= 55 && isFresh) {
+      if (t.ageDays <= 14) inner += 44;
+      else if (t.ageDays <= 45) inner += 38;
+      else if (t.ageDays <= 120) inner += 28;
+      else if (t.ageDays <= 240) inner += 16;
+      else inner += 6;
     }
+    if (t.plays > 0) inner += Math.log10(t.plays + 1) * (isFresh ? 14 : 10);
+    if (remixQ && isRemixText(`${t.title} ${t.artist}`)) inner += 60;
 
-    // Logarithmic popularity so mega-old downloads never crush fresh relevant hits.
-    if (t.plays > 0) score += Math.log10(t.plays + 1) * 4.2;
+    if (t.source === 'youtube') inner += 25;
+    else if (t.source === 'local') inner += 10;
+    else if (t.source === 'archive') inner -= 35;
+    else if (t.source === 'audius') inner -= 20;
 
-    // Keep clean YouTube tracks ahead of noisy re-uploads from Archive/Audius.
-    if (t.source === 'youtube') score += 25;
-    else if (t.source === 'local') score += 10;
-    else if (t.source === 'archive') score -= 35;
-    else if (t.source === 'audius') score -= 20;
-
-    if (hasLocalYt && t.source !== 'youtube' && t.source !== 'local') score -= 60;
-    return Math.round(score);
+    // Keep Western Archive/Audius strictly below local YouTube tiers so foreign/old tracks never mix in.
+    if (hasLocalYt && t.source !== 'youtube' && t.source !== 'local') {
+      return { score: Math.min(450, Math.round(inner - 60)), bucket: 'more' };
+    }
+    if (ytUsesTierScale) {
+      const relevant = inner >= 55;
+      const base = !relevant ? 0 : isFresh ? 3000 : 2000;
+      const bucket = !relevant ? 'more' : isFresh ? 'new' : 'classic';
+      // Local unmatched tracks stay cleanly at the end below YouTube matches.
+      if (t.source === 'local' && !relevant) return { score: Math.round(inner), bucket: 'more' };
+      return { score: base + Math.max(0, Math.min(900, Math.round(inner))), bucket };
+    }
+    return { score: Math.round(inner), bucket: isFresh ? 'new' : '' };
   };
 
-  // Filter out irrelevant Archive/Audius noise (e.g. random podcasts matching a single syllable).
+  // Filter out irrelevant Archive/Audius noise and keep foreign indie sources from flooding VN/local results.
   const filtered = items.filter(t => {
     if (t.source === 'audius' || t.source === 'archive') {
       if (!qtoks.length) return true;
@@ -194,27 +215,34 @@ function rankResults(items, q) {
       const tn = normKey(t.title);
       const an = normKey(t.artist);
       if (ratio < 0.6 && !tn.includes(qn) && !an.includes(qn)) return false;
+      if (ytLocalCount >= 6 && tn !== qn) return false;
     }
     return true;
   });
 
-  // Deduplicate identical or re-uploaded songs across sources, preferring YouTube studio tracks.
-  const ranked = filtered.map(t => ({ ...t, bucket: '', _score: computeScore(t) }));
+  // Deduplicate identical or re-uploaded songs across sources without swallowing remixes into originals.
+  const ranked = filtered.map(t => {
+    const r = computeRank(t);
+    return { ...t, bucket: r.bucket, _score: r.score };
+  });
   ranked.sort((a, b) =>
     (b._score - a._score)
-    || ((a.ageDays ?? 9999) - (b.ageDays ?? 9999))
     || ((b.plays || 0) - (a.plays || 0))
+    || ((a.ageDays ?? 9999) - (b.ageDays ?? 9999))
   );
 
   const unique = [];
   for (const t of ranked) {
     const tn = normKey(t.title);
     const an = normKey(t.artist);
+    const tRemix = isRemixText(`${t.title} ${t.artist}`);
     const dup = unique.some(u => {
       const un = normKey(u.title);
       const ua = normKey(u.artist);
+      const uRemix = isRemixText(`${u.title} ${u.artist}`);
+      if (tRemix !== uRemix) return false;
       if (tn === un && an === ua) return true;
-      // Drop Archive/Audius re-uploads whose title wraps an already-ranked YouTube song (e.g. "Noi Nay Co Anh Son Tung MTP Zing MP3").
+      // Drop Archive/Audius re-uploads whose title wraps an already-ranked YouTube song.
       if (u.source === 'youtube' && t.source !== 'youtube' && un.length >= 4 && tn.includes(un)) return true;
       return false;
     });

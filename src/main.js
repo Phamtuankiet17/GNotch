@@ -74,7 +74,8 @@ const I18N = {
     updateErr: 'No release available yet.',
     localLabel: 'Local',
     secTrending: 'Trending',
-    secNew: 'New Releases',
+    secNew: 'Newest',
+    secClassic: 'Earlier',
     secMore: 'More',
     discoverStatus: 'Trending & New Releases',
     shareTitle: 'Voice Chat Share',
@@ -166,7 +167,8 @@ const I18N = {
     updateErr: 'Chưa có bản phát hành mới.',
     localLabel: 'Máy',
     secTrending: 'Đang thịnh hành',
-    secNew: 'Mới phát hành',
+    secNew: 'Mới nhất',
+    secClassic: 'Cũ hơn',
     secMore: 'Kết quả khác',
     discoverStatus: 'Thịnh hành & Mới phát hành',
     shareTitle: 'Phát nhạc vào Mic / Voice',
@@ -887,6 +889,33 @@ function addToPlaylist(t) {
   status(tr('addedTo', name));
 }
 
+function formatViews(n) {
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
+  return String(n);
+}
+
+function formatAge(d) {
+  if (!Number.isFinite(d) || d < 0) return '';
+  if (d === 0) return 'new';
+  if (d < 7) return `${d}d`;
+  if (d < 30) return `${Math.floor(d / 7)}w`;
+  if (d < 365) return `${Math.max(1, Math.floor(d / 30))}mo`;
+  return `${Math.floor(d / 365)}y`;
+}
+
+function trackSubtitle(t) {
+  const parts = [];
+  if (t.artist) parts.push(t.artist);
+  const v = formatViews(t.plays);
+  if (v) parts.push(v);
+  const age = t.ageDays != null ? formatAge(t.ageDays) : '';
+  if (age) parts.push(age);
+  return parts.join(' · ');
+}
+
 function trackItem(t, list, i) {
   const acts = el('div', { className: 'acts' });
   const btn = (txt, title, fn) => acts.append(el('button', { textContent: txt, title, onclick: e => { e.stopPropagation(); fn(); } }));
@@ -899,7 +928,7 @@ function trackItem(t, list, i) {
   const thumb = makeCoverImg(t.cover, 'thumb', t.title);
   const li = el('li', {}, thumb,
     el('div', { className: 'txt' }, el('div', { className: 't', textContent: t.title }),
-      el('div', { className: 'a', textContent: t.artist || '' })),
+      el('div', { className: 'a', textContent: trackSubtitle(t) })),
     acts);
   if (current()?.id === t.id) li.classList.add('playing');
   li.onclick = () => (view === 'queue' ? playAt(i) : playList(list, i));
@@ -928,7 +957,11 @@ function renderList() {
     }) : [el('li', { className: 'muted', textContent: tr('noPlaylists') })];
   } else {
     const list = view === 'results' ? results : view === 'queue' ? queue : view === 'favs' ? favs : playlists[openList] || [];
-    const showBuckets = view === 'results' && list.some(t => t.bucket === 'trending' || t.bucket === 'new');
+    const distinctBuckets = new Set(list.map(t => t.bucket || 'more'));
+    const showBuckets = view === 'results' && (
+      list.some(t => t.bucket === 'trending')
+      || (distinctBuckets.size >= 2 && list.some(t => t.bucket === 'new' || t.bucket === 'classic'))
+    );
     items = [];
     let lastBucket = null;
     list.forEach((t, i) => {
@@ -936,7 +969,10 @@ function renderList() {
         const b = t.bucket || 'more';
         if (b !== lastBucket) {
           lastBucket = b;
-          const label = b === 'trending' ? tr('secTrending') : b === 'new' ? tr('secNew') : tr('secMore');
+          const label = b === 'trending' ? tr('secTrending')
+            : b === 'new' ? tr('secNew')
+            : b === 'classic' ? tr('secClassic')
+            : tr('secMore');
           items.push(el('li', { className: 'list-sec', textContent: label }));
         }
       }
