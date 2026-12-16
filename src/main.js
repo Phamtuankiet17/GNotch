@@ -512,7 +512,7 @@ $('#btn-music').addEventListener('mouseenter', () => {
   if (dragging || dragActive || mode === 'music' || !current()) return;
   musicHoverTimer = setTimeout(() => {
     if (!dragging && !dragActive && mode !== 'music' && current()) setMode('mini');
-  }, 120);
+  }, 160);
 });
 $('#btn-music').addEventListener('mouseleave', () => clearTimeout(musicHoverTimer));
 $('#btn-music').onclick = () => {
@@ -526,7 +526,7 @@ $('#btn-tabs').addEventListener('mouseenter', () => {
   if (dragging || dragActive) return;
   tabHoverTimer = setTimeout(() => {
     if (!dragging && !dragActive) setMode('tabs');
-  }, 120);
+  }, 160);
 });
 $('#btn-tabs').addEventListener('mouseleave', () => clearTimeout(tabHoverTimer));
 $('#btn-tabs').onclick = () => {
@@ -576,7 +576,7 @@ $('#btn-display').addEventListener('mouseenter', () => {
   if (dragging || dragActive || !hasMultiDisplay) return;
   displayHoverTimer = setTimeout(() => {
     if (!dragging && !dragActive && hasMultiDisplay) setMode('display');
-  }, 120);
+  }, 160);
 });
 $('#btn-display').addEventListener('mouseleave', () => clearTimeout(displayHoverTimer));
 $('#btn-display').onclick = () => {
